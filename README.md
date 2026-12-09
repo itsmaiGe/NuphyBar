@@ -21,7 +21,7 @@ It does not read keystrokes, save prompts or responses, or send data to a server
 | Version | What it includes |
 |---|---|
 | [Published v0.5.9](https://github.com/itsmaiGe/NuphyBar/releases/tag/v0.5.9) | Air60 V2 ANSI over Bluetooth; downloadable macOS app and `stable-v7` firmware |
-| Current source, app version 0.5.23 | Adds Halo75 V2 ANSI USB/Bluetooth, AULA F99 Pro Bluetooth, task-owner and missed-ending cleanup, Codex Interrupt handling, and recovery diagnostics; build from source |
+| Current source, app version 0.5.24 | Adds Halo75 V2 ANSI USB/Bluetooth, AULA F99 Pro Bluetooth, task-owner and missed-ending cleanup, Codex Interrupt handling, and recovery diagnostics; build from source |
 
 The Halo75 and AULA additions are **not included in the v0.5.9 download**. Their contributor-reported hardware checks and remaining release checks are described below. Source availability is not a new binary release.
 
@@ -77,12 +77,15 @@ When sessions overlap, display priority is `error > waiting > tool running > out
 | Agent | Integration location | Events used |
 |---|---|---|
 | Codex | `~/.codex/hooks.json` | Prompt, tool start/end, permission, stop, session end |
+| Research Pilot PI | Authenticated local instance API | Busy, approval, compaction and idle transitions |
 | Claude Code | `~/.claude/settings.json` | Prompt, tools, permission, input notification, session end |
 | Antigravity | `~/.gemini/config/plugins/nuphybar` | Invocation, fully-idle completion, error |
 | OpenCode | Global local plugin | Busy, idle, error, permission |
 | Grok Build | Personal hooks file | Prompt, tool, failure, permission, stop |
 | Hermes | Local lifecycle plugin | Model call, approval, completion |
 | OpenClaw | Managed local hook | Message received, result sent, stop |
+
+Research Pilot PI connects from the Agent settings. Its local instance is checked asynchronously about every two seconds. An open idle PI session stays idle. Observed work returning to idle produces the existing completion indication, while initial startup restores idle without replaying an old completion. Closed sessions are removed. An unavailable API or changed instance identity preserves work until a valid observation or confirmed owner exit. Checks use only loopback requests and do not rewrite Research Pilot settings. Claude and Codex sessions within Research Pilot continue to use their native hooks. Very short activity between checks may not be observed.
 
 Configuration changes preserve unrelated settings. The installer refuses to overwrite an unmarked plugin file. These integrations require a local agent runtime that supports the corresponding hooks or plugins.
 
@@ -142,7 +145,7 @@ swift build -c release
 ./script/package_release.sh
 ```
 
-The package contains the `AgentLightCore` library, `agent-light` helper, and `NuphyBar` app. Packaging currently writes `dist/NuphyBar-0.5.23-macOS-arm64.dmg`. To build an app bundle only, run `./script/build_app.sh`; to install and launch locally, use `./script/build_and_run.sh`.
+The package contains the `AgentLightCore` library, `agent-light` helper, and `NuphyBar` app. Packaging currently writes `dist/NuphyBar-0.5.24-macOS-arm64.dmg`. To build an app bundle only, run `./script/build_app.sh`; to install and launch locally, use `./script/build_and_run.sh`.
 
 If a Command Line Tools installation defaults to an SDK whose SwiftUI macro plugin is missing, select a compatible installed SDK with `swift test --sdk /path/to/MacOSX.sdk` and use the same SDK for the release build. This is a toolchain setup issue; do not remove SwiftUI state from the app to work around it.
 

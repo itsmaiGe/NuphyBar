@@ -63,7 +63,7 @@ public enum CommandLineError: Error, Equatable, CustomStringConvertible {
         case .missingCommand, .invalidCommand:
             return "usage: agent-light describe | idle | working | tool-running | outputting | waiting | complete | error | hook PROVIDER EVENT | event PROVIDER STATUS SESSION | install-integration PROVIDER"
         case .invalidProvider:
-            return "provider must be codex, claude-code, opencode, grok-build, hermes, openclaw, or antigravity"
+            return "provider must be codex, claude-code, opencode, grok-build, hermes, openclaw, antigravity, or research-pilot"
         }
     }
 }

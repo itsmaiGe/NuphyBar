@@ -12,6 +12,49 @@ private actor RecordingKeyboard: KeyboardControlling {
     func send(_ command: AgentLightCommand, connection: HIDConnectionIdentity) throws { commands.append(command) }
 }
 
+private actor PilotSource: ResearchPilotReading {
+    var value: ResearchPilotSnapshot?
+    func set(_ snapshot: ResearchPilotSnapshot?) { value = snapshot }
+    func snapshot() -> ResearchPilotSnapshot? { value }
+}
+
+@MainActor
+@Test("Research Pilot drives work, wait, completion and idle through the normal app pipeline",
+    arguments: ["NuPhy Halo75 V2-1", "AULA-F99Pro 5.0"])
+func researchPilotAppDelivery(productName: String) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = AgentStateFile(url: folder.appending(path: "state.json"))
+    let clock = TestUptime()
+    let source = PilotSource()
+    let keyboard = RecordingKeyboard()
+    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
+        now: { Int64(clock.read()) }, uptime: { clock.read() }, diagnostics: RecoveryDiagnostics(),
+        researchPilot: source, startMonitoring: false)
+    app.handleKeyboardConnection(.connected(productName: productName,
+        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
+    await waitForCommands(1, keyboard: keyboard)
+    for (activity, count) in [(ResearchPilotActivity.working, 2), (.waiting, 3)] {
+        await source.set(.init(scope: "pilot", activities: ["session": activity]))
+        await app.refreshResearchPilot()
+        await waitForCommands(count, keyboard: keyboard)
+    }
+    await source.set(nil)
+    clock.advance(to: 100_000)
+    await app.refreshResearchPilot()
+    app.applyAgentStateIfChanged()
+    #expect(try file.load().sessions.values.first?.status == .waiting)
+    #expect(await keyboard.commands == [.idle, .working, .waiting])
+    await source.set(.init(scope: "pilot", activities: ["session": .idle]))
+    await app.refreshResearchPilot()
+    await waitForCommands(4, keyboard: keyboard)
+    clock.advance(to: 100_020)
+    app.applyAgentStateIfChanged()
+    await waitForCommands(5, keyboard: keyboard)
+    #expect(await keyboard.commands == [.idle, .working, .waiting, .complete, .idle])
+    withExtendedLifetime(app) {}
+}
+
 private actor DelayedConfirmationKeyboard: KeyboardControlling {
     private(set) var commands: [AgentLightCommand] = []
     private var confirmation: CheckedContinuation<Void, Never>?

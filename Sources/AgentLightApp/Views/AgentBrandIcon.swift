@@ -19,6 +19,10 @@ struct AgentBrandIcon: View {
                 }
             case .openCode:
                 OpenCodeBrandMark()
+            case .researchPilot:
+                Image(systemName: "paperplane.circle.fill")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
             }
         }
         .frame(width: size, height: size)
@@ -43,6 +47,7 @@ struct AgentBrandAsset: Equatable {
         case .codex: AgentBrandAsset(name: "Codex", extension: "png")
         case .claudeCode: AgentBrandAsset(name: "ClaudeCode", extension: "png")
         case .openCode: nil
+        case .researchPilot: nil
         case .grokBuild: AgentBrandAsset(name: "GrokBuild", extension: "svg")
         case .hermes: AgentBrandAsset(name: "Hermes", extension: "png")
         case .openClaw: AgentBrandAsset(name: "OpenClaw", extension: "png")
@@ -66,7 +71,7 @@ private struct ResourceFallbackMark: View {
         case .grokBuild, .hermes, .openClaw, .antigravity:
             Image(systemName: "app.dashed")
                 .font(.system(size: 17, weight: .regular))
-        case .openCode:
+        case .openCode, .researchPilot:
             EmptyView()
         }
     }

@@ -6,6 +6,7 @@ public enum AgentProvider: String, Codable, CaseIterable, Sendable {
     case hermes
     case openClaw = "openclaw"
     case antigravity
+    case researchPilot = "research-pilot"
 }
 
 public enum AgentSessionStatus: Codable, Equatable, Sendable {
@@ -246,6 +247,37 @@ public struct AgentState: Codable, Equatable, Sendable {
             removed += 1
         }
         return removed
+    }
+
+    public mutating func reconcileResearchPilot(_ snapshot: ResearchPilotSnapshot, now: Int64) {
+        let observed = Set(snapshot.activities.keys.map { snapshot.scope + ":" + $0 })
+        for key in sessions.keys where key.provider == .researchPilot {
+            if !snapshot.enabled || !observed.contains(key.sessionID) { sessions.removeValue(forKey: key) }
+        }
+        guard snapshot.enabled else { return }
+        for (id, activity) in snapshot.activities {
+            let key = AgentSessionKey(provider: .researchPilot, sessionID: snapshot.scope + ":" + id)
+            let previous = sessions[key]
+            let wasActive = previous.map { [.working, .waiting, .toolRunning, .outputting].contains($0.status) } ?? false
+            let status: AgentSessionStatus
+            switch activity {
+            case .working: status = .working
+            case .waiting: status = .waiting
+            case .idle:
+                guard wasActive else { continue }
+                status = snapshot.announceEndings ? .complete : .idle
+            case .failed:
+                guard wasActive else { continue }
+                status = snapshot.announceEndings ? .error : .idle
+            case .unavailable: continue
+            }
+            if status == .idle {
+                sessions.removeValue(forKey: key)
+                continue
+            }
+            if previous?.status == status && previous?.owner == snapshot.owner { continue }
+            sessions[key] = AgentSessionRecord(status: status, updatedAt: now, owner: snapshot.owner)
+        }
     }
 
     public mutating func presentation(now: Int64) -> AgentStatePresentation {

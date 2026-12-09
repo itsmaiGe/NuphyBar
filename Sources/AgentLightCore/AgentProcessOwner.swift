@@ -58,6 +58,11 @@ public struct AgentProcessOwner: Codable, Equatable, Sendable {
         return .unknown
     }
 
+    public static func owner(of pid: Int32) -> AgentProcessOwner? {
+        guard pid > 1, let info = information(pid) else { return nil }
+        return identity(pid, info)
+    }
+
     public static var invocationTime: Double? {
         guard let info = information(getpid()) else { return nil }
         return Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000

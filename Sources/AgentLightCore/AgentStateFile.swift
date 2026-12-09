@@ -92,6 +92,19 @@ public struct AgentStateFile: Sendable {
         return command
     }
 
+    public func applyResearchPilot(_ snapshot: ResearchPilotSnapshot, now: Int64) throws -> Bool {
+        let changed = try withLock {
+            var state = try loadUnlocked()
+            let before = state
+            state.reconcileResearchPilot(snapshot, now: now)
+            guard state != before else { return false }
+            try saveUnlocked(state)
+            return true
+        }
+        if changed { AgentStateChangeNotification.post() }
+        return changed
+    }
+
     private func loadUnlocked() throws -> AgentState {
         guard FileManager.default.fileExists(atPath: url.path) else { return AgentState() }
         let data = try Data(contentsOf: url)

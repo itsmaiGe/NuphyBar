@@ -21,7 +21,7 @@ NuphyBar 是一个轻量的原生 macOS 菜单栏应用。它汇总 Codex、Clau
 | 版本 | 包含的功能 |
 |---|---|
 | [已发布的 v0.5.9](https://github.com/itsmaiGe/NuphyBar/releases/tag/v0.5.9) | Air60 V2 ANSI 蓝牙支持；提供 macOS 安装包和 `stable-v7` 固件 |
-| 当前源码，应用版本 0.5.23 | 新增 Halo75 V2 ANSI USB／蓝牙、AULA F99 Pro 蓝牙、进程退出及任务结束漏报清理、Codex Interrupt 处理和恢复诊断；需要自行构建 |
+| 当前源码，应用版本 0.5.24 | 新增 Halo75 V2 ANSI USB／蓝牙、AULA F99 Pro 蓝牙、进程退出及任务结束漏报清理、Codex Interrupt 处理和恢复诊断；需要自行构建 |
 
 **v0.5.9 下载包不包含 Halo75 和 AULA 的新增功能。** 新机型的贡献者实测记录与待完成验证见下文。源码合并不代表已经发布新版安装包。
 
@@ -77,12 +77,15 @@ NuphyBar 是一个轻量的原生 macOS 菜单栏应用。它汇总 Codex、Clau
 | Agent | 接入位置 | 使用的事件 |
 |---|---|---|
 | Codex | `~/.codex/hooks.json` | 提示词、工具开始／结束、授权、停止、会话结束 |
+| Research Pilot PI | 已认证的本地实例接口 | 忙碌、授权、压缩和空闲状态转换 |
 | Claude Code | `~/.claude/settings.json` | 提示词、工具、授权、需要输入的通知、会话结束 |
 | Antigravity | `~/.gemini/config/plugins/nuphybar` | 调用、完全空闲、错误 |
 | OpenCode | 全局本地插件 | 忙碌、空闲、错误、授权 |
 | Grok Build | 个人 hooks 文件 | 提示词、工具、失败、授权、停止 |
 | Hermes | 本地生命周期插件 | 模型调用、审批、完成 |
 | OpenClaw | 受管理的本地 hook | 收到消息、发送结果、停止 |
+
+Research Pilot PI 可在 Agent 设置中接入，约每两秒异步核对一次本地实例。打开空闲的 PI 会话保持待机，观察到的工作结束后显示现有完成灯效；应用启动时恢复待机，不重放过去的完成提示。已关闭的会话会移除。接口不可用或实例身份变化时保留工作，直到取得有效观察或确认所属进程退出。连接只访问本机回环接口，保留 Research Pilot 的设置。Research Pilot 内的 Claude 和 Codex 会话继续使用各自的原生 hooks。两次核对之间的极短活动可能无法观察到。
 
 安装器保留无关配置，遇到没有 NuphyBar 标记的同名插件文件时会拒绝覆盖。接入需要在本机运行、并支持对应 hooks 或插件的 Agent。
 
@@ -142,7 +145,7 @@ swift build -c release
 ./script/package_release.sh
 ```
 
-Swift 包包含 `AgentLightCore` 库、`agent-light` 辅助程序和 `NuphyBar` 应用。当前打包输出为 `dist/NuphyBar-0.5.23-macOS-arm64.dmg`。只构建应用可运行 `./script/build_app.sh`；需要安装并启动时使用 `./script/build_and_run.sh`。
+Swift 包包含 `AgentLightCore` 库、`agent-light` 辅助程序和 `NuphyBar` 应用。当前打包输出为 `dist/NuphyBar-0.5.24-macOS-arm64.dmg`。只构建应用可运行 `./script/build_app.sh`；需要安装并启动时使用 `./script/build_and_run.sh`。
 
 如果 Command Line Tools 默认 SDK 缺少 SwiftUI 宏插件，可用 `swift test --sdk /path/to/MacOSX.sdk` 指定已安装且兼容的 SDK，并在 release 构建时使用相同 SDK。这属于工具链配置问题，无需为此删除应用中的 SwiftUI 状态代码。
 

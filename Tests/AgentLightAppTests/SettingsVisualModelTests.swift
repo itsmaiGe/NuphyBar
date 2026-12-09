@@ -10,6 +10,7 @@ func everySupportedAgentHasAVisibleBrandMark() throws {
     let providers: [AgentProvider] = [
         .codex,
         .claudeCode,
+        .researchPilot,
         .openCode,
         .grokBuild,
         .hermes,

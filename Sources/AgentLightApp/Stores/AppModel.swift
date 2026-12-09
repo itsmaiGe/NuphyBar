@@ -30,12 +30,14 @@ final class AppModel {
     private let uptime: @Sendable () -> TimeInterval
     private let diagnostics: RecoveryDiagnostics
     private let integrations: IntegrationController
+    private let researchPilot: (any ResearchPilotReading)?
     @ObservationIgnored private(set) var deliveryState = AgentCommandDeliveryState()
     @ObservationIgnored private var agentStateObservation: AgentStateChangeObservation?
     @ObservationIgnored private var lastAgentState: AgentState?
     @ObservationIgnored private var stateRevision: UInt64 = 0
     @ObservationIgnored private var agentExpirationTask: Task<Void, Never>?
     @ObservationIgnored private var agentFallbackTask: Task<Void, Never>?
+    @ObservationIgnored private var researchPilotTask: Task<Void, Never>?
     @ObservationIgnored private var aulaRealtimeRGBKeepaliveTask: Task<Void, Never>?
     @ObservationIgnored private var keyboardConnectionTask: Task<Void, Never>?
     @ObservationIgnored private var integrationNoticeTask: Task<Void, Never>?
@@ -54,6 +56,7 @@ final class AppModel {
          now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          diagnostics: RecoveryDiagnostics = .shared,
+         researchPilot: (any ResearchPilotReading)? = nil,
          startMonitoring: Bool = true) {
         self.keyboard = keyboard
         self.stateFile = stateFile
@@ -61,6 +64,7 @@ final class AppModel {
         self.now = now
         self.uptime = uptime
         self.diagnostics = diagnostics
+        self.researchPilot = researchPilot ?? (stateFile.url == AgentStateFile.defaultURL ? ResearchPilotClient() : nil)
         let helperPath = Bundle.main.bundleURL
             .appending(path: "Contents/Helpers/agent-light")
             .path
@@ -82,6 +86,7 @@ final class AppModel {
             refreshConnection()
             refreshIntegrations()
             startAgentMonitor()
+            startResearchPilotMonitor()
             startSystemLifecycleMonitor()
         }
     }
@@ -89,6 +94,7 @@ final class AppModel {
     deinit {
         agentExpirationTask?.cancel()
         agentFallbackTask?.cancel()
+        researchPilotTask?.cancel()
         aulaRealtimeRGBKeepaliveTask?.cancel()
         keyboardConnectionTask?.cancel()
         integrationNoticeTask?.cancel()
@@ -189,6 +195,31 @@ final class AppModel {
                 guard let self else { return }
                 handleAgentStateChange()
             }
+        }
+    }
+
+    private func startResearchPilotMonitor() {
+        guard researchPilot != nil else { return }
+        researchPilotTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshResearchPilot()
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    func refreshResearchPilot() async {
+        guard let snapshot = await researchPilot?.snapshot() else { return }
+        do {
+            if try stateFile.applyResearchPilot(snapshot, now: now()) {
+                applyAgentStateIfChanged()
+            }
+        } catch {
+            diagnostics.record("state.research-pilot.failed", fields: ["error": String(describing: type(of: error))])
         }
     }
 

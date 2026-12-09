@@ -37,6 +37,9 @@ public struct IntegrationInstaller: Sendable {
 
     public func install(_ provider: AgentProvider) throws {
         switch provider {
+        case .researchPilot:
+            try requireOwnedOrAbsent(researchPilotMarkerURL, marker: "NuphyBar", integration: "Research Pilot")
+            try writeData(Data("NuphyBar Research Pilot\n".utf8), to: researchPilotMarkerURL, createBackup: false)
         case .codex:
             try enableCodexHooksFeature()
             try mergeHooks(at: codexHooksURL, provider: provider, events: [
@@ -68,6 +71,7 @@ public struct IntegrationInstaller: Sendable {
 
     public func uninstall(_ provider: AgentProvider) throws {
         switch provider {
+        case .researchPilot: try removeOwnedFile(at: researchPilotMarkerURL, marker: "NuphyBar")
         case .codex: try removeHooks(at: codexHooksURL, provider: provider)
         case .claudeCode: try removeHooks(at: claudeSettingsURL, provider: provider)
         case .openCode:
@@ -88,6 +92,7 @@ public struct IntegrationInstaller: Sendable {
 
     public func isInstalled(_ provider: AgentProvider) -> Bool {
         switch provider {
+        case .researchPilot: return fileContainsMarker(at: researchPilotMarkerURL, marker: "NuphyBar")
         case .codex: return jsonContainsMarker(at: codexHooksURL, provider: provider)
         case .claudeCode: return jsonContainsMarker(at: claudeSettingsURL, provider: provider)
         case .openCode:
@@ -128,6 +133,9 @@ public struct IntegrationInstaller: Sendable {
     }
 
     private var codexHooksURL: URL { homeURL.appending(path: ".codex/hooks.json") }
+    private var researchPilotMarkerURL: URL {
+        homeURL.appending(path: "Library/Application Support/AgentLight/research-pilot.enabled")
+    }
     private var codexConfigURL: URL { homeURL.appending(path: ".codex/config.toml") }
     private var claudeSettingsURL: URL { homeURL.appending(path: ".claude/settings.json") }
     private var openCodePluginURL: URL {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add Research Pilot PI activity monitoring through its authenticated local instance API, with instance fencing, owner cleanup and approval/idle transitions. Recognize Claude title, agent-name and relocation metadata after completion.
+
 - Recognize native Claude CLI version executables and preserve verified completion across linked prompt snapshots and CLI bookkeeping metadata.
 
 - Preserve verified Claude completion across same-session mode and account ownership metadata.

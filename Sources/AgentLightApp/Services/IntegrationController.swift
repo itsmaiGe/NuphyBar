@@ -38,6 +38,8 @@ actor IntegrationController {
 
     private func isAvailable(_ provider: AgentProvider) -> Bool {
         switch provider {
+        case .researchPilot:
+            return FileManager.default.fileExists(atPath: homeURL.appending(path: ".pipilot/local-connection.json").path)
         case .codex:
             return FileManager.default.fileExists(atPath: homeURL.appending(path: ".codex").path)
         case .claudeCode:

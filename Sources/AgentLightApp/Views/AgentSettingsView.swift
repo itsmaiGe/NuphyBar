@@ -11,6 +11,7 @@ struct AgentSettingsView: View {
                 VStack(spacing: 0) {
                     integrationRow(.codex)
                     integrationRow(.claudeCode)
+                    integrationRow(.researchPilot)
                     integrationRow(.antigravity)
                     integrationRow(.openCode)
                     integrationRow(.grokBuild)
@@ -89,6 +90,7 @@ extension AgentProvider {
         switch self {
         case .codex: "Codex"
         case .claudeCode: "Claude Code"
+        case .researchPilot: "Research Pilot"
         case .openCode: "OpenCode"
         case .grokBuild: "Grok Build"
         case .hermes: "Hermes"
