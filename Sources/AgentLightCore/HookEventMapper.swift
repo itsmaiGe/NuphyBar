@@ -50,7 +50,8 @@ public enum HookEventMapper {
         let lifecycle: AgentEventLifecycle
         switch eventName {
         case "UserPromptSubmit": lifecycle = .begin
-        case "Stop", "StopFailure", "Interrupt": lifecycle = .endTurn
+        case "Stop", "StopFailure": lifecycle = .endTurn
+        case "Interrupt": lifecycle = .interrupt
         case "SessionEnd": lifecycle = .endSession
         default: lifecycle = .activity
         }
@@ -80,11 +81,9 @@ public enum HookEventMapper {
             return .toolRunning
         case (.codex, "PermissionRequest"):
             return .waiting
-        case (.codex, "Stop"):
+        case (.codex, "Stop"), (.codex, "Interrupt"):
             return .complete
         case (.codex, "SessionEnd"):
-            return .idle
-        case (.codex, "Interrupt"):
             return .idle
         case (.claudeCode, "UserPromptSubmit"), (.claudeCode, "PreToolUse"), (.claudeCode, "PostToolUse"):
             return .working

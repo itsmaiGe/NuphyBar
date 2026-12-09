@@ -30,7 +30,7 @@ public struct AgentSessionKey: Codable, Hashable, Sendable {
 }
 
 public enum AgentEventLifecycle: String, Codable, Sendable {
-    case unspecified, begin, activity, endTurn, endSession
+    case unspecified, begin, activity, endTurn, interrupt, endSession
 }
 
 public struct AgentEvent: Equatable, Sendable {
@@ -133,7 +133,12 @@ public struct AgentState: Codable, Equatable, Sendable {
                 ledger.lastBegin = started
                 ledger.sessionEnded = false
                 ledger.continuationAllowed = false
-            case .activity, .endTurn:
+            case .activity, .endTurn, .interrupt:
+                if event.lifecycle == .interrupt {
+                    guard let current = ledger.current, current == event.turnID,
+                          started >= ledger.lastBegin, let record = sessions[key],
+                          [.working, .toolRunning, .outputting, .waiting].contains(record.status) else { return }
+                }
                 guard !ledger.sessionEnded else { return }
                 if let turn = event.turnID {
                     guard !ledger.closed.contains(turn), ledger.current == nil || ledger.current == turn else { return }
@@ -143,9 +148,9 @@ public struct AgentState: Codable, Equatable, Sendable {
                     // Unscoped activity cannot overwrite a tracked turn.
                     return
                 }
-                if event.lifecycle == .endTurn {
+                if event.lifecycle == .endTurn || event.lifecycle == .interrupt {
                     if let current = ledger.current { ledger.closed.insert(current) }
-                    ledger.continuationAllowed = event.status == .complete
+                    ledger.continuationAllowed = event.lifecycle == .endTurn && event.status == .complete
                     ledger.lastEnd = started
                 }
             case .endSession:
@@ -202,6 +207,7 @@ public struct AgentState: Codable, Equatable, Sendable {
 
     @discardableResult
     public mutating func reconcileCodexTurns(
+        now: Int64,
         check: (String, String, Double) -> CodexTurnEvidence?
     ) -> Int {
         var removed = 0
@@ -213,7 +219,17 @@ public struct AgentState: Codable, Equatable, Sendable {
             guard var ledger = codexTurns[key.sessionID], let turn = ledger.current,
                   let evidence = check(key.sessionID, turn, ledger.lastBegin),
                   evidence.closedTurns.contains(turn), evidence.endedAt >= ledger.lastBegin else { continue }
-            sessions.removeValue(forKey: key)
+            if let interrupted = evidence.interruptedAt, interrupted.isFinite,
+               interrupted >= ledger.lastBegin, interrupted <= evidence.endedAt,
+               Double(now) - interrupted >= 0,
+               Double(now) - interrupted <= Double(Self.completionRetention) {
+                var terminal = record
+                terminal.status = .complete
+                terminal.updatedAt = Int64(interrupted)
+                sessions[key] = terminal
+            } else {
+                sessions.removeValue(forKey: key)
+            }
             ledger.closed.formUnion(evidence.closedTurns)
             ledger.lastEnd = max(ledger.lastEnd, evidence.endedAt)
             ledger.continuationAllowed = false

@@ -82,7 +82,7 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
         for end in page.data.indices where end >= start && page.data[end] == 10 {
             if let event = try? decoder.decode(Entry.self, from: page.data.subdata(in: start..<end)),
                event.type == "user", event.isSidechain != true, event.sessionId == sessionID,
-               !event.isTranscriptNotification, event.uuid != nil, let message = event.message,
+               !event.isTranscriptNotification, !event.isInterruptMarker, event.uuid != nil, let message = event.message,
                message.toolResults.isEmpty {
                 root = start
             }
@@ -146,6 +146,7 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
     private struct Parser {
         var chain: Set<String> = []
         var tools: Set<String> = []
+        var promptID: String?
         var latestActivity: Double = 0
         var ending: ClaudeTurnEvidence?
         var pendingDequeue: Double?
@@ -227,7 +228,15 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
                 guard let uuid = event.uuid, let message = event.message else { throw InvalidRecord.metadata }
                 if event.type == "user" {
                     let results = message.toolResults
-                    if results.isEmpty {
+                    if event.isInterruptMarker {
+                        if let promptID, promptID == event.promptID,
+                           let parent = event.parentUuid, chain.contains(parent), time >= latestActivity {
+                            chain.insert(uuid)
+                            tools.removeAll()
+                            ending = ClaudeTurnEvidence(endedAt: time, status: .complete)
+                        }
+                    } else if results.isEmpty {
+                        promptID = event.promptID
                         chain = [uuid]
                         tools = []
                     } else {
@@ -283,6 +292,14 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
         let operation: String?
         let isTranscriptNotification: Bool
         let attachmentType: String?
+        let promptID: String?
+
+        var isInterruptMarker: Bool {
+            guard type == "user", isSidechain == false, let promptID, !promptID.isEmpty,
+                  let blocks = message?.blocks, blocks.count == 1,
+                  let block = blocks.first, block.type == "text" else { return false }
+            return block.isInterruptMarker
+        }
 
         private struct Origin: Decodable {
             let kind: String?
@@ -294,6 +311,7 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
         enum CodingKeys: String, CodingKey {
             case type, timestamp, sessionId, uuid, parentUuid, subtype, isSidechain, isApiErrorMessage, message
             case operation, queueTranscriptOnly, origin, promptSource, attachment
+            case promptID = "promptId"
         }
         init(from decoder: any Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -305,6 +323,7 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
             subtype = try values.decodeIfPresent(String.self, forKey: .subtype)
             isSidechain = try values.decodeIfPresent(Bool.self, forKey: .isSidechain)
             isApiErrorMessage = try values.decodeIfPresent(Bool.self, forKey: .isApiErrorMessage)
+            promptID = try values.decodeIfPresent(String.self, forKey: .promptID)
             message = ["assistant", "user"].contains(type)
                 ? try values.decodeIfPresent(Message.self, forKey: .message) : nil
             operation = type == "queue-operation" ? try values.decodeIfPresent(String.self, forKey: .operation) : nil
@@ -338,6 +357,22 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
         let type: String
         let id: String?
         let toolUseID: String?
-        enum CodingKeys: String, CodingKey { case type, id; case toolUseID = "tool_use_id" }
+        let isInterruptMarker: Bool
+
+        enum CodingKeys: String, CodingKey { case type, id, text; case toolUseID = "tool_use_id" }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            type = try values.decode(String.self, forKey: .type)
+            id = try values.decodeIfPresent(String.self, forKey: .id)
+            toolUseID = try values.decodeIfPresent(String.self, forKey: .toolUseID)
+            if type == "text" {
+                let text = try? values.decode(String.self, forKey: .text)
+                isInterruptMarker = text == "[Request interrupted by user]"
+                    || text == "[Request interrupted by user for tool use]"
+            } else {
+                isInterruptMarker = false
+            }
+        }
     }
 }

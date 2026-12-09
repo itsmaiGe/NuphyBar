@@ -4,9 +4,12 @@ public struct CodexTurnEvidence: Sendable {
     public let closedTurns: Set<String>
     public let endedAt: Double
 
-    public init(closedTurns: Set<String>, endedAt: Double) {
+    public let interruptedAt: Double?
+
+    public init(closedTurns: Set<String>, endedAt: Double, interruptedAt: Double? = nil) {
         self.closedTurns = closedTurns
         self.endedAt = endedAt
+        self.interruptedAt = interruptedAt
     }
 }
 
@@ -37,6 +40,7 @@ public final class CodexTurnHistory: @unchecked Sendable {
                 var open: Set<String> = []
                 var closed: Set<String> = []
                 var matchingEnd: Double?
+                var interruptedAt: Double?
                 var lastTime: Double = 0
                 var lastWasEnd = false
                 let formatter = ISO8601DateFormatter()
@@ -59,18 +63,24 @@ public final class CodexTurnHistory: @unchecked Sendable {
                     if kind == "task_started" {
                         open.insert(turn)
                         closed.remove(turn)
-                        if turn == turnID { matchingEnd = nil }
+                        if turn == turnID {
+                            matchingEnd = nil
+                            interruptedAt = nil
+                        }
                         lastWasEnd = false
                     } else {
                         open.remove(turn)
                         closed.insert(turn)
-                        if turn == turnID { matchingEnd = lastTime }
+                        if turn == turnID {
+                            matchingEnd = lastTime
+                            if kind == "turn_aborted" { interruptedAt = lastTime }
+                        }
                         lastWasEnd = true
                     }
                 }
                 guard open.isEmpty, lastWasEnd,
                       let matchingEnd, matchingEnd >= beganAt else { return nil }
-                return CodexTurnEvidence(closedTurns: closed, endedAt: lastTime)
+                return CodexTurnEvidence(closedTurns: closed, endedAt: lastTime, interruptedAt: interruptedAt)
             }
         }
     }

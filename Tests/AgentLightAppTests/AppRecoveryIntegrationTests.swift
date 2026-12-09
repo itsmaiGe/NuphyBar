@@ -198,8 +198,8 @@ private func waitForCommands(_ count: Int, keyboard: RecordingKeyboard) async {
 }
 
 @MainActor
-@Test("Interrupt restores idle and cannot be renewed by a later USB reconciliation", arguments: [
-    "NuPhy Halo75 V2 NuphyBar", "NuPhy Halo75 V2-1", "NuPhy Air60 V2-1",
+@Test("Interrupt sends completion and returns to idle on all supported profiles", arguments: [
+    "NuPhy Halo75 V2 NuphyBar", "NuPhy Halo75 V2-1", "NuPhy Air60 V2-1", "AULA-F99Pro 5.0",
 ])
 func interruptedTurnStopsRenewal(productName: String) async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -210,12 +210,16 @@ func interruptedTurnStopsRenewal(productName: String) async throws {
     let keyboard = RecordingKeyboard()
     let clock = TestUptime()
     let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, uptime: { clock.read() }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
+        now: { Int64(clock.read()) }, uptime: { clock.read() }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
     app.handleKeyboardConnection(.connected(productName: productName,
         delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
     await waitForCommands(1, keyboard: keyboard)
-    _ = try file.apply(.init(provider: .codex, sessionID: "interrupted", status: .idle,
-        turnID: "turn", lifecycle: .endTurn, occurredAt: 2), now: 2)
+    clock.advance(to: 2)
+    let mapped = try HookEventMapper.map(provider: .codex, eventName: "Interrupt",
+        payload: Data(#"{"session_id":"interrupted","turn_id":"turn"}"#.utf8))
+    var event = try #require(mapped)
+    event.occurredAt = 2
+    _ = try file.apply(event, now: 2)
     app.applyAgentStateIfChanged()
     await waitForCommands(2, keyboard: keyboard)
     let deadline = ContinuousClock.now.advanced(by: .seconds(2))
@@ -224,9 +228,10 @@ func interruptedTurnStopsRenewal(productName: String) async throws {
     _ = try file.apply(.init(provider: .codex, sessionID: "interrupted", status: .working,
         turnID: "turn", lifecycle: .activity, occurredAt: 3), now: 3)
     app.applyAgentStateIfChanged()
-    #expect(try file.load().sessions.isEmpty)
-    #expect(app.deliveryState.inFlight == nil)
-    #expect(await keyboard.commands == [.working, .idle])
+    await waitForCommands(3, keyboard: keyboard)
+    var state = try file.load()
+    #expect(state.displayCommand(now: 301) == .idle)
+    #expect(await keyboard.commands == [.working, .complete, .idle])
 }
 
 @MainActor

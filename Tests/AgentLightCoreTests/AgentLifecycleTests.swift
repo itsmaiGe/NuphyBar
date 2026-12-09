@@ -11,18 +11,25 @@ private func turn(_ id: String, _ lifecycle: AgentEventLifecycle, _ status: Agen
         lifecycle: lifecycle, owner: testOwner, occurredAt: at)
 }
 
-@Test("Interrupt clears its turn without clearing another live task")
+@Test("Interrupt completes only its current turn and fences late callbacks")
 func interruptIsScoped() {
     var state = AgentState()
     state.apply(turn("A", .begin, .working), now: 1)
     state.apply(turn("B", .begin, .working, session: "two"), now: 1)
-    state.apply(turn("A", .endTurn, .idle), now: 2)
-    #expect(state.sessions.count == 1)
+    state.apply(turn("A", .interrupt, .complete, at: 2), now: 2)
+    let first = AgentSessionKey(provider: .codex, sessionID: "one")
+    #expect(state.sessions[first]?.status == .complete)
     #expect(state.displayCommand(now: 3) == .working)
-    state.apply(turn("A", .activity, .working), now: 4)
-    #expect(state.sessions.count == 1)
-    state.apply(turn("B", .endTurn, .idle, session: "two"), now: 5)
-    #expect(state.displayCommand(now: 5) == .idle)
+    state.apply(turn("A", .activity, .working, at: 4), now: 4)
+    state.apply(turn("A", .begin, .working, at: 5), now: 5)
+    state.apply(turn("A", .interrupt, .complete, at: 6), now: 6)
+    #expect(state.sessions[first]?.updatedAt == 2)
+    state.apply(turn("B", .endTurn, .idle, at: 7, session: "two"), now: 7)
+    #expect(state.displayCommand(now: 7) == .complete)
+    #expect(state.displayCommand(now: 18) == .idle)
+    state.apply(turn("C", .begin, .working, at: 19), now: 19)
+    state.apply(turn("A", .interrupt, .complete, at: 20), now: 20)
+    #expect(state.displayCommand(now: 20) == .working)
 }
 
 @Test("old completions and delayed starts cannot end or replace a newer turn")
@@ -134,13 +141,13 @@ func oldStateIsPreserved() throws {
     #expect(decoded.displayCommand(now: 10_000_000) == .working)
 }
 
-@Test("Interrupt is an advisory idle event with no response that could restart work")
+@Test("Interrupt has completion presentation and its own lifecycle")
 func interruptHookContract() throws {
     let payload = Data(#"{"session_id":"one","turn_id":"A"}"#.utf8)
     let mapped = try HookEventMapper.map(provider: .codex, eventName: "Interrupt", payload: payload)
     let event = try #require(mapped)
-    #expect(event.status == .idle)
-    #expect(event.lifecycle == .endTurn)
+    #expect(event.status == .complete)
+    #expect(event.lifecycle == .interrupt)
     #expect(HookEventMapper.response(provider: .codex, eventName: "Interrupt") == nil)
 }
 

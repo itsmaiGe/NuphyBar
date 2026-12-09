@@ -53,7 +53,7 @@ func completedHistoryCleansOnlyItsTask(status: AgentSessionStatus) throws {
     let history = CodexTurnHistory(home: fixture.home)
     var state = historyState(status: status)
     state.apply(.init(provider: .codex, sessionID: "another", status: .working), now: 1_200)
-    #expect(state.reconcileCodexTurns(check: history.completion) == 1)
+    #expect(state.reconcileCodexTurns(now: 1_300, check: history.completion) == 1)
     #expect(state.sessions.count == 1)
     #expect(state.displayCommand(now: 90 * 24 * 3600) == .working)
     state.apply(.init(provider: .codex, sessionID: historySession, status: .working,
@@ -74,7 +74,7 @@ func newerLiveTurnBlocksCleanup() throws {
         + historyLine("task_started", turn: "B", time: 1_001))
     let history = CodexTurnHistory(home: fixture.home)
     var state = historyState()
-    #expect(state.reconcileCodexTurns(check: history.completion) == 0)
+    #expect(state.reconcileCodexTurns(now: 1_300, check: history.completion) == 0)
     #expect(state.displayCommand(now: 90 * 24 * 3600) == .working)
 }
 
@@ -85,10 +85,10 @@ func quietHistoryPreservesWork() throws {
     try fixture.write(historyLine("task_started", turn: "A", time: 900))
     let history = CodexTurnHistory(home: fixture.home)
     var state = historyState()
-    #expect(state.reconcileCodexTurns(check: history.completion) == 0)
+    #expect(state.reconcileCodexTurns(now: 1_300, check: history.completion) == 0)
     #expect(state.displayCommand(now: 90 * 24 * 3600) == .working)
     try FileManager.default.removeItem(at: fixture.url)
-    #expect(state.reconcileCodexTurns(check: history.completion) == 0)
+    #expect(state.reconcileCodexTurns(now: 1_300, check: history.completion) == 0)
 }
 
 @Test("unknown lifecycle events, malformed lines, partial writes and wrong turns preserve work",
@@ -112,7 +112,7 @@ func ambiguousHistoryPreservesWork(mode: String) throws {
     try fixture.write(body)
     let history = CodexTurnHistory(home: fixture.home)
     var state = historyState()
-    #expect(state.reconcileCodexTurns(check: history.completion) == 0)
+    #expect(state.reconcileCodexTurns(now: 1_300, check: history.completion) == 0)
     #expect(state.sessions.count == 1)
 }
 
@@ -218,4 +218,22 @@ func replayLocalStateSnapshot() throws {
     #expect(after.sessions[endedKey] == nil)
     #expect(after.sessions[liveKey] == before.sessions[liveKey])
     #expect(after.sessions.count == before.sessions.count - 1)
+}
+
+@Test("a missed Interrupt hook recovers a recent abort without replaying old green")
+func missedInterruptRecovery() throws {
+    let fixture = try HistoryFixture()
+    defer { fixture.remove() }
+    try fixture.write(historyLine("task_started", turn: "A", time: 900)
+        + historyLine("turn_aborted", turn: "A", time: 1_000)
+        + historyLine("task_complete", turn: "A", time: 1_001))
+    let history = CodexTurnHistory(home: fixture.home)
+    var recent = historyState(status: .waiting)
+    #expect(recent.reconcileCodexTurns(now: 1_004, check: history.completion) == 1)
+    #expect(recent.displayCommand(now: 1_004) == .complete)
+    #expect(recent.displayCommand(now: 1_016) == .idle)
+    #expect(recent.reconcileCodexTurns(now: 1_017, check: history.completion) == 0)
+    var old = historyState()
+    #expect(old.reconcileCodexTurns(now: 1_020, check: history.completion) == 1)
+    #expect(old.displayCommand(now: 1_020) == .idle)
 }

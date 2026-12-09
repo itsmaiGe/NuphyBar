@@ -21,7 +21,7 @@ It does not read keystrokes, save prompts or responses, or send data to a server
 | Version | What it includes |
 |---|---|
 | [Published v0.5.9](https://github.com/itsmaiGe/NuphyBar/releases/tag/v0.5.9) | Air60 V2 ANSI over Bluetooth; downloadable macOS app and `stable-v7` firmware |
-| Current source, app version 0.5.24 | Adds Halo75 V2 ANSI USB/Bluetooth, AULA F99 Pro Bluetooth, task-owner and missed-ending cleanup, Codex Interrupt handling, and recovery diagnostics; build from source |
+| Current source, app version 0.5.25 | Adds Halo75 V2 ANSI USB/Bluetooth, AULA F99 Pro Bluetooth, task-owner and missed-ending cleanup, Codex Interrupt handling, and recovery diagnostics; build from source |
 
 The Halo75 and AULA additions are **not included in the v0.5.9 download**. Their contributor-reported hardware checks and remaining release checks are described below. Source availability is not a new binary release.
 
@@ -68,7 +68,7 @@ After updating from an older app, disable and re-enable existing Codex and Claud
 
 These are the protocol's display states. An integration can report only events its agent exposes. In particular, ordinary Codex hooks do not supply streaming text deltas: **outputting is available through the protocol and CLI, but is not automatically inferred from tool completion**.
 
-With the installed Codex hooks, prompt submission and tool completion mean working; tool start means tool running; an approval request means waiting; `Stop` means complete; `Interrupt` removes the interrupted turn without a completion flash; `SessionEnd` removes that session. Other active sessions still determine the light. See the [official hook reference](https://learn.chatgpt.com/docs/hooks).
+With the installed Codex hooks, prompt submission and tool completion mean working; tool start means tool running; an approval request means waiting; `Stop` means complete; `Interrupt` shows the same short completion effect as `Stop`; `SessionEnd` removes that session. Other active sessions still determine the light. See the [official hook reference](https://learn.chatgpt.com/docs/hooks).
 
 When sessions overlap, display priority is `error > waiting > tool running > outputting > working > complete > idle`. One completed session does not hide another session still working. Complete and error expire after about 15 seconds; the remaining sessions then determine the display.
 
@@ -121,7 +121,7 @@ The following remain open before treating the new ports as fully release-validat
 - Halo BLE2/BLE3 channel switching and a final full USB/VIA/idle regression.
 - Physical endurance evidence with recorded durations; simulated hours and reconnects do not replace hardware checks.
 
-Active task records have no time limit. Codex and Claude Code hooks record the owning process and its start time. State reconciliation removes active records when that owner has exited, including after app restart or wake. An inaccessible or unidentified owner is not treated as exited. Codex turn IDs reject late events from closed turns and prevent an old ending event from clearing a newer turn. Interrupt handling removes only the interrupted turn while the Codex process can remain alive.
+Active task records have no time limit. Codex and Claude Code hooks record the owning process and its start time. State reconciliation removes active records when that owner has exited, including after app restart or wake. An inaccessible or unidentified owner is not treated as exited. Codex turn IDs reject late events from closed turns and prevent an old ending event from clearing a newer turn. A manual stop completes the current Codex turn while the process stays open. Claude manual stops are verified against interruption markers linked to the same prompt.
 
 If a Codex ending hook is missed, the app also checks the matching local rollout's lifecycle metadata during its existing five-second reconciliation. It reads a bounded two-MiB tail, verifies the session identity, and requires an explicit completion or interruption for the recorded turn with no later unfinished turn. No prompt, response, or tool content is extracted or saved. Missing files, incomplete writes, unknown lifecycle formats, and insufficient evidence preserve the active state. Codex does not guarantee a stable rollout format, so this fallback never interprets silence as completion. Codex legacy records without a turn identifier still depend on their ending events or confirmed owner exit.
 
@@ -145,7 +145,7 @@ swift build -c release
 ./script/package_release.sh
 ```
 
-The package contains the `AgentLightCore` library, `agent-light` helper, and `NuphyBar` app. Packaging currently writes `dist/NuphyBar-0.5.24-macOS-arm64.dmg`. To build an app bundle only, run `./script/build_app.sh`; to install and launch locally, use `./script/build_and_run.sh`.
+The package contains the `AgentLightCore` library, `agent-light` helper, and `NuphyBar` app. Packaging currently writes `dist/NuphyBar-0.5.25-macOS-arm64.dmg`. To build an app bundle only, run `./script/build_app.sh`; to install and launch locally, use `./script/build_and_run.sh`.
 
 If a Command Line Tools installation defaults to an SDK whose SwiftUI macro plugin is missing, select a compatible installed SDK with `swift test --sdk /path/to/MacOSX.sdk` and use the same SDK for the release build. This is a toolchain setup issue; do not remove SwiftUI state from the app to work around it.
 

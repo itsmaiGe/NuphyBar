@@ -110,17 +110,18 @@ try:
         raise RuntimeError("the native Interrupt hook did not complete")
     assert process.poll() is None
     state_path = "/Users/minqiu/Library/Application Support/AgentLight/state-v2.json"
-    check = subprocess.run(["jq", "-e", "--arg", "session", thread_id,
-                            ".sessions[] | select(.sessionID? == $session)", state_path],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    assert check.returncode == 4, "interrupted task remained active while its owner was alive"
+    with open(state_path) as state_file:
+        sessions = json.load(state_file)["sessions"]
+    records = [value for key, value in zip(sessions[::2], sessions[1::2])
+               if key["provider"] == "codex" and key["sessionID"] == thread_id]
+    assert len(records) == 1 and "complete" in records[0]["status"], records
     if "--preserve-session" in sys.argv:
         session = sys.argv[sys.argv.index("--preserve-session") + 1]
         check = subprocess.run(["jq", "-e", "--arg", "session", session,
                                 ".sessions[] | select(.sessionID? == $session)", state_path],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         assert check.returncode == 0, "the other active task was unexpectedly removed"
-    print("Interrupted task removed while owner is alive; other requested task preserved.", flush=True)
+    print("Interrupted task marked complete while owner is alive; other requested task preserved.", flush=True)
     print("Native task owner remains alive for ten seconds after interruption.", flush=True)
     time.sleep(10)
 finally:

@@ -562,3 +562,27 @@ func claudeBoundedReads() throws {
     try fixture.write(claudeEnding() + large)
     #expect(history.completion(sessionID: claudeSession, transcriptPath: nil, notBefore: 900) == nil)
 }
+
+@Test("Claude manual stop closes the linked prompt even with a pending tool",
+      arguments: ["[Request interrupted by user]", "[Request interrupted by user for tool use]"])
+func claudeManualStop(marker: String) throws {
+    let fixture = try ClaudeFixture()
+    defer { fixture.remove() }
+    let prompt = try claudeLine("user", extra: ["promptId": "active-prompt"])
+    let tool = try claudeLine("assistant", time: 910, id: "tool", parent: "prompt",
+        blocks: [["type": "tool_use", "id": "pending"]])
+    let blocks = [["type": "text", "text": marker]]
+    let stopped = try claudeLine("user", time: 920, id: "stop", parent: "tool",
+        blocks: blocks, extra: ["promptId": "active-prompt", "isSidechain": false])
+    try fixture.write(prompt + tool + stopped)
+    #expect(fixture.proof()?.status == .complete)
+    #expect(fixture.proof(921) == nil)
+    let typed = try claudeLine("user", time: 930, id: "new", parent: "stop",
+        blocks: blocks, extra: ["promptId": "new-prompt", "isSidechain": false])
+    try fixture.write(prompt + tool + stopped + typed)
+    #expect(fixture.proof() == nil)
+    let foreign = try claudeLine("user", time: 920, id: "stop", parent: "tool",
+        session: "foreign", blocks: blocks, extra: ["promptId": "active-prompt", "isSidechain": false])
+    try fixture.write(prompt + tool + foreign)
+    #expect(fixture.proof() == nil)
+}

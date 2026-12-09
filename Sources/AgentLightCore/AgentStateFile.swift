@@ -44,8 +44,9 @@ public struct AgentStateFile: Sendable {
         try withLock {
             var state = try loadUnlocked()
             let removed = state.reconcileOwners(check: ownerStatus)
-            let ended = state.reconcileCodexTurns(check: turnEvidence)
-            let claudeEnded = state.reconcileClaudeSessions(now: Int64(Date().timeIntervalSince1970), check: claudeEvidence)
+            let now = Int64(Date().timeIntervalSince1970)
+            let ended = state.reconcileCodexTurns(now: now, check: turnEvidence)
+            let claudeEnded = state.reconcileClaudeSessions(now: now, check: claudeEvidence)
             if removed > 0 || ended > 0 || claudeEnded > 0 {
                 try saveUnlocked(state)
                 if url == Self.defaultURL {

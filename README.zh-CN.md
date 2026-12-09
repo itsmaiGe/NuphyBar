@@ -21,7 +21,7 @@ NuphyBar 是一个轻量的原生 macOS 菜单栏应用。它汇总 Codex、Clau
 | 版本 | 包含的功能 |
 |---|---|
 | [已发布的 v0.5.9](https://github.com/itsmaiGe/NuphyBar/releases/tag/v0.5.9) | Air60 V2 ANSI 蓝牙支持；提供 macOS 安装包和 `stable-v7` 固件 |
-| 当前源码，应用版本 0.5.24 | 新增 Halo75 V2 ANSI USB／蓝牙、AULA F99 Pro 蓝牙、进程退出及任务结束漏报清理、Codex Interrupt 处理和恢复诊断；需要自行构建 |
+| 当前源码，应用版本 0.5.25 | 新增 Halo75 V2 ANSI USB／蓝牙、AULA F99 Pro 蓝牙、进程退出及任务结束漏报清理、Codex Interrupt 处理和恢复诊断；需要自行构建 |
 
 **v0.5.9 下载包不包含 Halo75 和 AULA 的新增功能。** 新机型的贡献者实测记录与待完成验证见下文。源码合并不代表已经发布新版安装包。
 
@@ -68,7 +68,7 @@ NuphyBar 是一个轻量的原生 macOS 菜单栏应用。它汇总 Codex、Clau
 
 这是协议能够显示的状态；实际自动触发取决于 Agent 暴露的事件。普通 Codex hooks 不提供流式文字增量，因此**“输出文字”可由协议和 CLI 使用，但不会从工具结束事件推断出来**。
 
-当前安装的 Codex hooks 将提交提示词、工具结束映射为工作中，将工具开始映射为执行工具，将授权请求映射为等待，将 `Stop` 映射为完成；`Interrupt` 移除被中断的轮次，不显示完成灯效；`SessionEnd` 移除对应会话。其他活动会话仍会决定灯光。参见[官方 hooks 文档](https://learn.chatgpt.com/docs/hooks)。
+当前安装的 Codex hooks 将提交提示词、工具结束映射为工作中，将工具开始映射为执行工具，将授权请求映射为等待，将 `Stop` 映射为完成；`Interrupt` 和 `Stop` 一样显示短暂的完成灯效；`SessionEnd` 移除对应会话。其他活动会话仍会决定灯光。参见[官方 hooks 文档](https://learn.chatgpt.com/docs/hooks)。
 
 多个会话并行时，显示优先级为：`错误 > 等待 > 执行工具 > 输出文字 > 工作中 > 完成 > 空闲`。一个会话完成不会盖住另一个仍在工作的会话。完成和错误提示约 15 秒后过期，之后由其余会话决定灯光。
 
@@ -121,7 +121,7 @@ NuPhy 在系统唤醒或报告失败后重建连接，并以受控间隔重试�
 - Halo BLE2／BLE3 切换，以及最终完整 USB 状态、VIA 和空闲恢复回归。
 - 记录准确时长的实机耐久测试；模拟小时数和重连次数不等于实机验证。
 
-活动任务没有时间上限。Codex 和 Claude Code hooks 记录任务所属进程及其启动时间；状态核对会清理已确认所属进程退出的活动记录，应用重启或唤醒后也会核对。无法访问或无法识别所属进程，不会被当成进程退出。Codex 轮次标识会拒绝已结束轮次的迟到事件，避免旧结束事件清掉新轮次。Interrupt 只移除被中断的轮次，不要求 Codex 进程退出。
+活动任务没有时间上限。Codex 和 Claude Code hooks 记录任务所属进程及其启动时间；状态核对会清理已确认所属进程退出的活动记录，应用重启或唤醒后也会核对。无法访问或无法识别所属进程，不会被当成进程退出。Codex 轮次标识会拒绝已结束轮次的迟到事件，避免旧结束事件清掉新轮次。手动停止会结束当前 Codex 轮次，即使进程仍在运行。Claude 手动停止通过同一个提示词的中断记录核对。
 
 如果 Codex 结束 hook 漏报，应用还会在现有的五秒核对中检查对应本地会话文件的生命周期元数据。读取范围限于文件末尾两 MiB；核实会话身份后，必须找到对应轮次明确的完成或中断事件，且没有后续未结束轮次，才清理状态。不提取或保存提示词、回复或工具正文。文件缺失、写入未完成、生命周期格式不认识或证据不足时，保留活动状态。Codex 不保证会话文件格式稳定，因此这个兜底不会把长时间静默当成结束。Codex 没有轮次标识的旧记录仍依赖结束事件或确认所属进程退出。
 
@@ -145,7 +145,7 @@ swift build -c release
 ./script/package_release.sh
 ```
 
-Swift 包包含 `AgentLightCore` 库、`agent-light` 辅助程序和 `NuphyBar` 应用。当前打包输出为 `dist/NuphyBar-0.5.24-macOS-arm64.dmg`。只构建应用可运行 `./script/build_app.sh`；需要安装并启动时使用 `./script/build_and_run.sh`。
+Swift 包包含 `AgentLightCore` 库、`agent-light` 辅助程序和 `NuphyBar` 应用。当前打包输出为 `dist/NuphyBar-0.5.25-macOS-arm64.dmg`。只构建应用可运行 `./script/build_app.sh`；需要安装并启动时使用 `./script/build_and_run.sh`。
 
 如果 Command Line Tools 默认 SDK 缺少 SwiftUI 宏插件，可用 `swift test --sdk /path/to/MacOSX.sdk` 指定已安装且兼容的 SDK，并在 release 构建时使用相同 SDK。这属于工具链配置问题，无需为此删除应用中的 SwiftUI 状态代码。
 

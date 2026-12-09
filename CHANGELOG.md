@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the normal completion indication on Codex Interrupt and verified Claude manual stops. Recover recent Codex aborts from the rollout if the hook is missed.
+
 - Add Research Pilot PI activity monitoring through its authenticated local instance API, with instance fencing, owner cleanup and approval/idle transitions. Recognize Claude title, agent-name and relocation metadata after completion.
 
 - Recognize native Claude CLI version executables and preserve verified completion across linked prompt snapshots and CLI bookkeeping metadata.
