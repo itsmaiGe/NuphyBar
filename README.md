@@ -87,7 +87,7 @@ When sessions overlap, display priority is `error > waiting > tool running > out
 
 Research Pilot PI connects from the Agent settings. Its local instance is checked asynchronously about every two seconds. An open idle PI session stays idle. Observed work returning to idle produces the existing completion indication, while initial startup restores idle without replaying an old completion. Closed sessions are removed. An unavailable API or changed instance identity preserves work until a valid observation or confirmed owner exit. Checks use only loopback requests and do not rewrite Research Pilot settings. Claude and Codex sessions within Research Pilot continue to use their native hooks. Very short activity between checks may not be observed.
 
-Configuration changes preserve unrelated settings. The installer refuses to overwrite an unmarked plugin file. These integrations require a local agent runtime that supports the corresponding hooks or plugins.
+Configuration changes preserve unrelated settings. The installer refuses to overwrite an unmarked plugin file. The CLI integrations require a local agent runtime that supports the corresponding hooks or plugins.
 
 ## How it works
 
