@@ -172,7 +172,8 @@ public final class ClaudeTurnHistory: @unchecked Sendable {
                     guard event.sessionId == sessionID else { throw InvalidRecord.identity }
                 default:
                     if ["last-prompt", "ai-title", "atis-latch", "file-history-snapshot"].contains(event.type) { continue }
-                    if ["mode", "session-owner", "permission-mode", "cost-state", "tools-used"].contains(event.type) {
+                    if ["mode", "session-owner", "permission-mode", "cost-state", "tools-used",
+                        "custom-title", "agent-name", "relocated"].contains(event.type) {
                         guard event.sessionId == sessionID else { throw InvalidRecord.identity }
                         continue
                     }

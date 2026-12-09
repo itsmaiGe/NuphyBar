@@ -112,6 +112,20 @@ func claudeCLIPromptSnapshotEnding() throws {
     #expect(fixture.proof() == nil)
 }
 
+@Test("Claude presentation metadata after a final reply preserves its ending")
+func claudePresentationMetadataEnding() throws {
+    let fixture = try ClaudeFixture()
+    defer { fixture.remove() }
+    let ending = try claudeEnding(error: false)
+    let metadata = try claudeLine("custom-title") + claudeLine("agent-name") + claudeLine("relocated")
+    try fixture.write(ending + metadata)
+    #expect(fixture.proof()?.status == .complete)
+    try fixture.write(ending + metadata + claudeLine("api-request", time: 1_100))
+    #expect(fixture.proof() == nil)
+    try fixture.write(ending + claudeLine("relocated", session: "foreign"))
+    #expect(fixture.proof() == nil)
+}
+
 private func claudeLongTurn() throws -> String {
     var body = try claudeLine("user")
     var parent = "prompt"
