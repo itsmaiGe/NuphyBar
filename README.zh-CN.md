@@ -17,7 +17,7 @@ NuphyBar 是一个原生的 macOS 菜单栏应用，用于汇总本机 AI Agent 
 仅在本机运行：不读取按键，不保存提示词或回复，不上传数据，也不含任何统计埋点。
 
 > [!NOTE]
-> [已发布的 v0.5.9 安装包](https://github.com/itsmaiGe/NuphyBar/releases/tag/v0.5.9)仅包含 Air60 V2 ANSI 蓝牙支持。Halo75 V2 ANSI、AULA F99 Pro 及最新源码改动需要[从源码构建](#从源码构建)。
+> [最新发布版（`v0.5.13`）](https://github.com/itsmaiGe/NuphyBar/releases/latest)包含 macOS 应用安装包（支持 Air60 以及实验性 Halo75、AULA）和 Air60 `stable-v7` 固件。Halo75 固件需按 [`firmware/halo75-v2-ansi`](firmware/halo75-v2-ansi/README.md) 单独构建。
 
 ## 支持的键盘
 
@@ -37,7 +37,7 @@ NuphyBar 是一个原生的 macOS 菜单栏应用，用于汇总本机 AI Agent 
 
 系统要求：**macOS 14 或更新版本**（提供的打包流程面向 **Apple Silicon**）。
 
-1. Air60 用户可下载 [v0.5.9](https://github.com/itsmaiGe/NuphyBar/releases/tag/v0.5.9)；Halo75、AULA 或最新源码请[从源码构建](#从源码构建)。
+1. 从[最新发布版](https://github.com/itsmaiGe/NuphyBar/releases/latest)下载 DMG 安装包，或[从源码构建](#从源码构建)。
 2. 将 `NuphyBar.app` 放入“应用程序”。当前构建为 ad-hoc 签名（未公证）；首次启动若被拦截，请通过右键“打开”并在**系统设置 → 隐私与安全性**中批准。
 3. 按提示允许**输入监控**权限并重新打开应用。macOS 写入 HID 报告需要此权限；NuphyBar 不读取按键。
 4. 连接兼容键盘：NuPhy 需先刷入[对应固件](#键盘固件)，AULA 保持原厂固件即可。

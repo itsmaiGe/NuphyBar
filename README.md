@@ -17,7 +17,7 @@ NuphyBar is a native macOS menu-bar app that aggregates local AI agent lifecycle
 It runs locally only: it does not read keystrokes, store prompts or responses, upload data, or include analytics.
 
 > [!NOTE]
-> The [published v0.5.9 release](https://github.com/itsmaiGe/NuphyBar/releases/tag/v0.5.9) includes Air60 V2 ANSI Bluetooth only. Halo75 V2 ANSI, AULA F99 Pro, and recent source changes require [building from source](#build-from-source).
+> The [latest release (`v0.5.13`)](https://github.com/itsmaiGe/NuphyBar/releases/latest) includes the macOS app (Air60, plus experimental Halo75 and AULA support) and the Air60 `stable-v7` firmware. Halo75 firmware is built separately from [`firmware/halo75-v2-ansi`](firmware/halo75-v2-ansi/README.md).
 
 ## Supported keyboards
 
@@ -37,7 +37,7 @@ Air75 V2, Air96 V2, other Halo sizes, Gem80, Air/Halo V1, HE, and NuPhy IO keybo
 
 Requirements: **macOS 14 or later** (the supplied packaging workflow targets **Apple Silicon**).
 
-1. For Air60, download [v0.5.9](https://github.com/itsmaiGe/NuphyBar/releases/tag/v0.5.9); for Halo75, AULA, or the latest source, [build from source](#build-from-source).
+1. Download the DMG from the [latest release](https://github.com/itsmaiGe/NuphyBar/releases/latest), or [build from source](#build-from-source).
 2. Place `NuphyBar.app` in Applications. Builds use ad-hoc signing (not notarized); if macOS blocks first launch, approve it via **Open** and **System Settings → Privacy & Security**.
 3. Grant **Input Monitoring** when prompted and reopen the app. macOS requires this for HID writes; NuphyBar does not read keystrokes.
 4. Connect a supported keyboard. NuPhy models need [matching firmware](#keyboard-firmware); AULA uses stock firmware.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.13 — 2026-12-14
 
 - Added experimental Halo75 V2 ANSI QMK support over USB Raw HID and Bluetooth, with a separate source overlay and model-specific recovery documentation.
 - Added experimental AULA F99 Pro Bluetooth lighting using temporary stock RGB commands, secure-input/sleep suspension, and bounded retries.
@@ -16,7 +16,9 @@
 - Fixed A→B→A delivery cache staleness, added PID + start-time exited-process cleanup, added Claude `StopFailure`/`Interrupt` (filtering subagent events) and Codex `Interrupt` with automatic config upgrades, and fixed Hermes path escaping and 2-space YAML indentation.
 - Narrowed Bluetooth HID discovery by vendor ID, deduplicated encoded NuPhy BLE frames, sent best-effort idle lighting on app quit, and updated `build_and_run.sh` to build before stopping the running app.
 
-These changes are not included in the published v0.5.9 assets. Air60 `stable-v7` firmware is unchanged.
+- Increased diagnostics file-lock wait timeout with short backoff to prevent dropped entries under high contention.
+
+Air60 `stable-v7` firmware is unchanged from 0.5.8 / 0.5.9.
 
 ## 0.5.9 — 2026-07-15
 
