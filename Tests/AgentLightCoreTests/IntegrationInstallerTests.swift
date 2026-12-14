@@ -180,7 +180,8 @@ func claudeInstallIsSurgical() throws {
     let installedHooks = try #require(installed["hooks"] as? [String: Any])
     #expect(installedHooks["PostToolUse"] != nil)
     #expect(installedHooks["StopFailure"] != nil)
-    #expect(installedHooks["Interrupt"] != nil)
+    // Claude Code has no Interrupt hook event; Esc is recovered from the transcript.
+    #expect(installedHooks["Interrupt"] == nil)
     let notificationGroups = try #require(installedHooks["Notification"] as? [[String: Any]])
     #expect(notificationGroups.contains { $0["matcher"] as? String == "agent_needs_input|elicitation_dialog" })
 
@@ -371,7 +372,7 @@ func legacyMigrationUpgradesCodexAndClaudeHooks() throws {
     let claudeRoot = try json(at: claudeDir.appending(path: "settings.json"))
     let claudeHooks = try #require(claudeRoot["hooks"] as? [String: Any])
     #expect(claudeHooks["StopFailure"] != nil)
-    #expect(claudeHooks["Interrupt"] != nil)
+    #expect(claudeHooks["Interrupt"] == nil)
 }
 
 @Test("Hermes removal only edits its plugins enabled list")

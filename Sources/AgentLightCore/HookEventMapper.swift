@@ -4,49 +4,52 @@ public enum HookEventError: Error, Equatable {
     case invalidPayload
 }
 
+/// Agent adapter for hook-based integrations. Translates one hook invocation into
+/// a normalized task signal. Provider quirks belong here and nowhere else.
 public enum HookEventMapper {
-    public static func map(provider: AgentProvider, eventName: String, payload: Data) throws -> AgentEvent? {
-        if provider == .antigravity {
-            guard let input = try? JSONDecoder().decode(HookInput.self, from: payload),
-                  let sessionID = input.resolvedSessionID, !sessionID.isEmpty else {
-                throw HookEventError.invalidPayload
-            }
-
-            let status: AgentSessionStatus?
-            switch eventName {
-            case "PreInvocation":
-                status = .working
-            case "Stop" where input.hasError:
-                status = .error
-            case "Stop" where input.fullyIdle == false:
-                status = .working
-            case "Stop" where input.fullyIdle == true:
-                status = .complete
-            default:
-                status = nil
-            }
-            return status.map { AgentEvent(provider: provider, sessionID: sessionID, status: $0) }
+    /// - Parameters:
+    ///   - at: when the agent emitted the hook (hook process start time).
+    ///   - context: process facts captured by the hook process.
+    public static func map(provider: AgentProvider, eventName: String, payload: Data,
+                           at: Double = Date().timeIntervalSince1970,
+                           context: AgentProcessContext = AgentProcessContext()) throws -> TaskEvent? {
+        guard let signal = signal(provider: provider, eventName: eventName) else {
+            return nil
         }
-
-        if (provider == .claudeCode || provider == .grokBuild), eventName == "Notification" {
-            guard let input = try? JSONDecoder().decode(HookInput.self, from: payload),
-                  let sessionID = input.resolvedSessionID, !sessionID.isEmpty else {
-                throw HookEventError.invalidPayload
-            }
-            guard provider != .claudeCode || !input.isSubagent else { return nil }
-            guard input.resolvedNotificationType == "agent_needs_input"
-                    || input.resolvedNotificationType == "elicitation_dialog" else { return nil }
-            return AgentEvent(provider: provider, sessionID: sessionID, status: .waiting)
-        }
-
-        guard let status = status(provider: provider, eventName: eventName) else { return nil }
         guard let input = try? JSONDecoder().decode(HookInput.self, from: payload),
               let sessionID = input.resolvedSessionID, !sessionID.isEmpty else {
             throw HookEventError.invalidPayload
         }
-        guard provider != .claudeCode || !input.isSubagent else { return nil }
-        return AgentEvent(provider: provider, sessionID: sessionID, status: status,
-            turnID: provider == .codex ? input.turnID : nil)
+        // Subagents report through their parent session; they cannot start or end it.
+        if provider == .claudeCode, input.isSubagent { return nil }
+
+        let resolved: TaskSignal
+        switch (provider, eventName) {
+        case (.antigravity, "Stop"):
+            if input.hasError { resolved = .end(.failed) }
+            else if input.fullyIdle == true { resolved = .end(.completed) }
+            else if input.fullyIdle == false { resolved = .implicitActivity(.working) }
+            else { return nil }
+        case (.claudeCode, "Notification"), (.grokBuild, "Notification"):
+            guard input.resolvedNotificationType == "agent_needs_input"
+                    || input.resolvedNotificationType == "elicitation_dialog" else { return nil }
+            resolved = .activity(.waiting)
+        case (.codex, "UserPromptSubmit") where context.codexDesktopServer && CodexBackgroundPrompt.matches(payload):
+            // Codex desktop generates suggestions in hidden temporary threads that use the user hooks.
+            return nil
+        default:
+            resolved = signal
+        }
+        return TaskEvent(
+            provider: provider,
+            sessionID: sessionID,
+            taskID: provider == .codex ? input.turnID.flatMap { $0.isEmpty ? nil : $0 } : nil,
+            signal: resolved,
+            at: at,
+            owner: context.owner,
+            nested: context.nested,
+            transcriptPath: provider == .claudeCode || provider == .codex ? input.transcriptPath : nil
+        )
     }
 
     public static func response(provider: AgentProvider, eventName: String) -> Data? {
@@ -61,36 +64,31 @@ public enum HookEventMapper {
         }
     }
 
-    private static func status(provider: AgentProvider, eventName: String) -> AgentSessionStatus? {
+    private static func signal(provider: AgentProvider, eventName: String) -> TaskSignal? {
         switch (provider, eventName) {
-        case (.codex, "UserPromptSubmit"), (.codex, "PostToolUse"):
-            return .working
+        case (.codex, "UserPromptSubmit"), (.claudeCode, "UserPromptSubmit"), (.grokBuild, "UserPromptSubmit"):
+            return .begin
         case (.codex, "PreToolUse"):
-            return .toolRunning
-        case (.codex, "PermissionRequest"):
-            return .waiting
-        case (.codex, "Stop"), (.codex, "Interrupt"):
-            return .complete
-        case (.codex, "SessionEnd"):
-            return .idle
-        case (.claudeCode, "UserPromptSubmit"), (.claudeCode, "PreToolUse"), (.claudeCode, "PostToolUse"):
-            return .working
-        case (.claudeCode, "PermissionRequest"):
-            return .waiting
-        case (.claudeCode, "Stop"), (.claudeCode, "Interrupt"):
-            return .complete
-        case (.claudeCode, "StopFailure"):
-            return .error
-        case (.claudeCode, "SessionEnd"):
-            return .idle
-        case (.grokBuild, "UserPromptSubmit"), (.grokBuild, "PreToolUse"), (.grokBuild, "PostToolUse"):
-            return .working
-        case (.grokBuild, "Stop"):
-            return .complete
-        case (.grokBuild, "StopFailure"), (.grokBuild, "PostToolUseFailure"), (.grokBuild, "PermissionDenied"):
-            return .error
-        case (.grokBuild, "SessionEnd"):
-            return .idle
+            return .activity(.toolRunning)
+        case (.codex, "PostToolUse"), (.claudeCode, "PreToolUse"), (.claudeCode, "PostToolUse"),
+             (.grokBuild, "PreToolUse"), (.grokBuild, "PostToolUse"),
+             (.grokBuild, "PostToolUseFailure"), (.grokBuild, "PermissionDenied"):
+            return .activity(.working)
+        case (.codex, "PermissionRequest"), (.claudeCode, "PermissionRequest"):
+            return .activity(.waiting)
+        case (.codex, "Stop"), (.claudeCode, "Stop"), (.grokBuild, "Stop"):
+            return .end(.completed)
+        case (.codex, "Interrupt"), (.claudeCode, "Interrupt"):
+            return .end(.interrupted)
+        case (.claudeCode, "StopFailure"), (.grokBuild, "StopFailure"):
+            return .end(.failed)
+        case (.codex, "SessionEnd"), (.claudeCode, "SessionEnd"), (.grokBuild, "SessionEnd"):
+            return .sessionEnded
+        case (.antigravity, "PreInvocation"):
+            return .implicitActivity(.working)
+        // Decided from the payload in map(_:).
+        case (.antigravity, "Stop"), (.claudeCode, "Notification"), (.grokBuild, "Notification"):
+            return .activity(.waiting)
         default:
             return nil
         }
@@ -108,6 +106,7 @@ private struct HookInput: Decodable {
     let terminationReason: String?
     let error: String?
     let agentID: String?
+    let transcriptPath: String?
 
     var resolvedSessionID: String? { sessionID ?? camelCaseSessionID ?? conversationID }
     var isSubagent: Bool { agentID?.isEmpty == false }
@@ -127,5 +126,25 @@ private struct HookInput: Decodable {
         case terminationReason
         case error
         case agentID = "agent_id"
+        case transcriptPath = "transcript_path"
+    }
+}
+
+/// Codex desktop runs suggestion generation as hidden temporary turns that fire the
+/// same UserPromptSubmit hook as user requests. Current hooks do not expose the thread
+/// source, so these turns are recognized by their temporary thread (no transcript) and
+/// their fixed prompt templates. If the templates change, such turns light the keyboard
+/// briefly; they still end normally with their Stop hook.
+enum CodexBackgroundPrompt {
+    static let templates = [
+        "# Overview\n\nGenerate 0 to 3 hyperpersonalized suggestions for what this user can do with Codex in this ",
+        "You are an expert at upholding safety and compliance standards for Codex ambient suggestions.",
+    ]
+
+    static func matches(_ payload: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+              object["transcript_path"] is NSNull,
+              let prompt = object["prompt"] as? String else { return false }
+        return templates.contains { prompt.hasPrefix($0) }
     }
 }

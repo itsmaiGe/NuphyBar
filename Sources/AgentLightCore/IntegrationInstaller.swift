@@ -23,7 +23,8 @@ public struct IntegrationInstaller: Sendable {
         "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd", "Interrupt",
     ]
     private static let claudeEvents = [
-        "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Notification", "Stop", "StopFailure", "Interrupt", "SessionEnd",
+        // Claude Code has no Interrupt hook; Esc is recovered from the transcript's interruption marker.
+        "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Notification", "Stop", "StopFailure", "SessionEnd",
     ]
 
     public let homeURL: URL

@@ -2,7 +2,7 @@ public enum CommandLineRequest: Equatable, Sendable {
     case describe
     case send(AgentLightCommand)
     case hook(AgentProvider, String)
-    case event(AgentEvent)
+    case event(provider: AgentProvider, sessionID: String, signal: TaskSignal)
 
     public static func parse(_ arguments: [String]) throws -> CommandLineRequest {
         guard let command = arguments.first else { throw CommandLineError.missingCommand }
@@ -27,22 +27,22 @@ public enum CommandLineRequest: Equatable, Sendable {
             guard let provider = AgentProvider(rawValue: arguments[1]) else {
                 throw CommandLineError.invalidProvider
             }
-            let status = try parseStatus(arguments[2])
-            return .event(AgentEvent(provider: provider, sessionID: arguments[3], status: status))
+            return .event(provider: provider, sessionID: arguments[3], signal: try parseSignal(arguments[2]))
         default:
             throw CommandLineError.invalidCommand
         }
     }
 
-    private static func parseStatus(_ value: String) throws -> AgentSessionStatus {
+    /// Plugins without a separate request signal report statuses; working states start a task implicitly.
+    private static func parseSignal(_ value: String) throws -> TaskSignal {
         switch value {
-        case "idle": return .idle
-        case "working": return .working
-        case "tool-running": return .toolRunning
-        case "outputting": return .outputting
-        case "waiting": return .waiting
-        case "complete": return .complete
-        case "error": return .error
+        case "idle": return .sessionEnded
+        case "working": return .implicitActivity(.working)
+        case "tool-running": return .implicitActivity(.toolRunning)
+        case "outputting": return .implicitActivity(.outputting)
+        case "waiting": return .implicitActivity(.waiting)
+        case "complete": return .end(.completed)
+        case "error": return .end(.failed)
         default:
             throw CommandLineError.invalidCommand
         }

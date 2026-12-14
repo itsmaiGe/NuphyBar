@@ -2,89 +2,100 @@ import Foundation
 import Testing
 @testable import AgentLightCore
 
-@Test("Grok Build accepts its camel-case hook payload")
-func grokBuildCamelCasePayload() throws {
-    let payload = Data(#"{"sessionId":"grok-session","hookEventName":"UserPromptSubmit"}"#.utf8)
-    let mapped = try HookEventMapper.map(
-        provider: .grokBuild,
-        eventName: "UserPromptSubmit",
-        payload: payload
-    )
-    let event = try #require(mapped)
-    #expect(event.sessionID == "grok-session")
-    #expect(event.status == .working)
+private func map(_ provider: AgentProvider, _ name: String, _ json: String,
+                 context: AgentProcessContext = AgentProcessContext()) throws -> TaskEvent? {
+    try HookEventMapper.map(provider: provider, eventName: name, payload: Data(json.utf8), at: 42, context: context)
 }
 
-@Test("Codex lifecycle hooks map to shared Agent Light states")
-func codexHookMapping() throws {
-    let payload = Data(#"{"session_id":"codex-1"}"#.utf8)
+@Test("Grok Build accepts its camel-case hook payload")
+func grokBuildCamelCasePayload() throws {
+    let event = try #require(try map(.grokBuild, "UserPromptSubmit", #"{"sessionId":"grok-session"}"#))
+    #expect(event.sessionID == "grok-session")
+    #expect(event.signal == .begin)
+}
 
-    #expect(try HookEventMapper.map(provider: .codex, eventName: "UserPromptSubmit", payload: payload)?.status == .working)
-    #expect(try HookEventMapper.map(provider: .codex, eventName: "PreToolUse", payload: payload)?.status == .toolRunning)
-    #expect(try HookEventMapper.map(provider: .codex, eventName: "PermissionRequest", payload: payload)?.status == .waiting)
-    #expect(try HookEventMapper.map(provider: .codex, eventName: "PostToolUse", payload: payload)?.status == .working)
-    #expect(try HookEventMapper.map(provider: .codex, eventName: "Stop", payload: payload)?.status == .complete)
-    #expect(try HookEventMapper.map(provider: .codex, eventName: "Interrupt", payload: payload)?.status == .complete)
-    #expect(try HookEventMapper.map(provider: .codex, eventName: "SessionEnd", payload: payload)?.status == .idle)
+@Test("Codex hooks map to task signals with their turn identity")
+func codexHookMapping() throws {
+    let payload = #"{"session_id":"codex-1","turn_id":"turn"}"#
+    #expect(try map(.codex, "UserPromptSubmit", payload)?.signal == .begin)
+    #expect(try map(.codex, "PreToolUse", payload)?.signal == .activity(.toolRunning))
+    #expect(try map(.codex, "PermissionRequest", payload)?.signal == .activity(.waiting))
+    #expect(try map(.codex, "PostToolUse", payload)?.signal == .activity(.working))
+    #expect(try map(.codex, "Stop", payload)?.signal == .end(.completed))
+    #expect(try map(.codex, "Interrupt", payload)?.signal == .end(.interrupted))
+    #expect(try map(.codex, "SessionEnd", payload)?.signal == .sessionEnded)
+    #expect(try map(.codex, "Stop", payload)?.taskID == "turn")
+    #expect(try map(.codex, "Stop", payload)?.at == 42)
     #expect(HookEventMapper.response(provider: .codex, eventName: "Stop") == Data("{}".utf8))
 }
 
-@Test("Codex turn identity is retained without recording transcript or prompt text")
-func codexTurnIdentity() throws {
-    let payload = Data(#"{"session_id":"session","turn_id":"turn","prompt":"private","transcript_path":"/private/chat"}"#.utf8)
-    let event = try HookEventMapper.map(provider: .codex, eventName: "UserPromptSubmit", payload: payload)
-    #expect(event?.turnID == "turn")
-    #expect(event?.sessionID == "session")
+@Test("process context is carried into the event")
+func processContext() throws {
+    let owner = AgentProcessOwner(pid: 9, startedSeconds: 1, startedMicroseconds: 2)
+    let event = try map(.claudeCode, "UserPromptSubmit", #"{"session_id":"c","transcript_path":"/t.jsonl"}"#,
+                        context: AgentProcessContext(owner: owner, nested: true))
+    #expect(event?.owner == owner)
+    #expect(event?.nested == true)
+    #expect(event?.transcriptPath == "/t.jsonl")
+    #expect(event?.taskID == nil)
 }
 
-@Test("Claude only treats notifications that need user input as waiting")
+@Test("Claude hooks map to task signals; only input-needed notifications wait; subagents are ignored")
 func claudeHookMapping() throws {
-    let needsInput = Data(#"{"session_id":"claude-1","notification_type":"agent_needs_input"}"#.utf8)
-    let authSuccess = Data(#"{"session_id":"claude-1","notification_type":"auth_success"}"#.utf8)
-    let payload = Data(#"{"session_id":"claude-1"}"#.utf8)
-
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Notification", payload: needsInput)?.status == .waiting)
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Notification", payload: authSuccess) == nil)
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "PostToolUse", payload: payload)?.status == .working)
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Stop", payload: payload)?.status == .complete)
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Interrupt", payload: payload)?.status == .complete)
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "StopFailure", payload: payload)?.status == .error)
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "SessionEnd", payload: payload)?.status == .idle)
-
-    let subagentPayload = Data(#"{"session_id":"claude-1","agent_id":"sub-1"}"#.utf8)
-    let subagentNotif = Data(#"{"session_id":"claude-1","agent_id":"sub-1","notification_type":"agent_needs_input"}"#.utf8)
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Stop", payload: subagentPayload) == nil)
-    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Notification", payload: subagentNotif) == nil)
+    let payload = #"{"session_id":"claude-1"}"#
+    #expect(try map(.claudeCode, "Notification", #"{"session_id":"c","notification_type":"agent_needs_input"}"#)?.signal
+            == .activity(.waiting))
+    #expect(try map(.claudeCode, "Notification", #"{"session_id":"c","notification_type":"auth_success"}"#) == nil)
+    #expect(try map(.claudeCode, "UserPromptSubmit", payload)?.signal == .begin)
+    #expect(try map(.claudeCode, "PostToolUse", payload)?.signal == .activity(.working))
+    #expect(try map(.claudeCode, "PermissionRequest", payload)?.signal == .activity(.waiting))
+    #expect(try map(.claudeCode, "Stop", payload)?.signal == .end(.completed))
+    #expect(try map(.claudeCode, "StopFailure", payload)?.signal == .end(.failed))
+    #expect(try map(.claudeCode, "SessionEnd", payload)?.signal == .sessionEnded)
+    #expect(try map(.claudeCode, "Stop", #"{"session_id":"c","agent_id":"sub"}"#) == nil)
+    #expect(try map(.claudeCode, "Notification",
+                    #"{"session_id":"c","agent_id":"sub","notification_type":"agent_needs_input"}"#) == nil)
 }
 
-@Test("Antigravity camel-case hooks preserve active work and completion")
+@Test("Antigravity hooks start work implicitly and end from the stop payload")
 func antigravityHookMapping() throws {
-    let invocation = Data(#"{"conversationId":"agy-1"}"#.utf8)
-    let activeStop = Data(#"{"conversationId":"agy-1","fullyIdle":false,"terminationReason":"model_stop","error":""}"#.utf8)
-    let completeStop = Data(#"{"conversationId":"agy-1","fullyIdle":true,"terminationReason":"model_stop","error":""}"#.utf8)
-    let errorStop = Data(#"{"conversationId":"agy-1","fullyIdle":true,"terminationReason":"error","error":"boom"}"#.utf8)
-
-    #expect(try HookEventMapper.map(provider: .antigravity, eventName: "PreInvocation", payload: invocation)?.status == .working)
-    #expect(try HookEventMapper.map(provider: .antigravity, eventName: "Stop", payload: activeStop)?.status == .working)
-    #expect(try HookEventMapper.map(provider: .antigravity, eventName: "Stop", payload: completeStop)?.status == .complete)
-    #expect(try HookEventMapper.map(provider: .antigravity, eventName: "Stop", payload: errorStop)?.status == .error)
+    #expect(try map(.antigravity, "PreInvocation", #"{"conversationId":"a"}"#)?.signal == .implicitActivity(.working))
+    #expect(try map(.antigravity, "Stop", #"{"conversationId":"a","fullyIdle":false,"error":""}"#)?.signal
+            == .implicitActivity(.working))
+    #expect(try map(.antigravity, "Stop", #"{"conversationId":"a","fullyIdle":true,"error":""}"#)?.signal
+            == .end(.completed))
+    #expect(try map(.antigravity, "Stop", #"{"conversationId":"a","fullyIdle":true,"terminationReason":"error","error":"x"}"#)?.signal
+            == .end(.failed))
 }
 
 @Test("Antigravity hooks return non-invasive responses required by Google")
 func antigravityHookResponses() throws {
     let invocation = try #require(HookEventMapper.response(provider: .antigravity, eventName: "PreInvocation"))
     let stop = try #require(HookEventMapper.response(provider: .antigravity, eventName: "Stop"))
-
     #expect(try JSONSerialization.jsonObject(with: invocation) as? [String: String] == [:])
     #expect((try JSONSerialization.jsonObject(with: stop) as? [String: String])?["decision"] == "stop")
-    #expect(HookEventMapper.response(provider: .codex, eventName: "Stop") == Data("{}".utf8))
+}
+
+@Test("Codex desktop suggestion turns do not start tasks; ordinary temporary turns do")
+func codexBackgroundSuggestions() throws {
+    let desktop = AgentProcessContext(codexDesktopServer: true)
+    for prefix in CodexBackgroundPrompt.templates {
+        let fields: [String: Any] = ["session_id": "s", "turn_id": "t", "prompt": prefix + "private",
+                                     "transcript_path": NSNull()]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+        #expect(try map(.codex, "UserPromptSubmit", json, context: desktop) == nil)
+        #expect(try map(.codex, "UserPromptSubmit", json)?.signal == .begin) // CLI, not the desktop server
+    }
+    let ordinary = #"{"session_id":"s","turn_id":"t","prompt":"fix the bug","transcript_path":null}"#
+    #expect(try map(.codex, "UserPromptSubmit", ordinary, context: desktop)?.signal == .begin)
+    let saved = ##"{"session_id":"s","turn_id":"t","prompt":"# Overview\n\nGenerate 0 to 3 hyperpersonalized suggestions for what this user can do with Codex in this x","transcript_path":"/r.jsonl"}"##
+    #expect(try map(.codex, "UserPromptSubmit", saved, context: desktop)?.signal == .begin)
 }
 
 @Test("unknown hooks are ignored and malformed payloads are rejected")
 func unknownAndMalformedHooks() throws {
-    let payload = Data(#"{"session_id":"one"}"#.utf8)
-    #expect(try HookEventMapper.map(provider: .codex, eventName: "Unrelated", payload: payload) == nil)
+    #expect(try map(.codex, "Unrelated", #"{"session_id":"one"}"#) == nil)
     #expect(throws: HookEventError.invalidPayload) {
-        try HookEventMapper.map(provider: .codex, eventName: "Stop", payload: Data("{}".utf8))
+        try map(.codex, "Stop", "{}")
     }
 }
