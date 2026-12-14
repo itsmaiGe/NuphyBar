@@ -66,6 +66,14 @@ private final class FakeManager: HIDManagerSession, @unchecked Sendable {
         }
     }
 
+    /// Real IOKit can still list a device while its removal callback runs.
+    func removeWhileStillListed(_ device: FakeDevice) {
+        queue.sync {
+            callbacks.removed(device)
+            devices.removeAll { $0.identifier == device.identifier }
+        }
+    }
+
     func match(_ device: FakeDevice) {
         queue.sync {
             devices.removeAll { $0.identifier == device.identifier }
@@ -81,6 +89,8 @@ private final class HIDRig: @unchecked Sendable {
     private let lock = NSLock()
     private var sessions: [FakeManager] = []
     private var watchdogs: [(DispatchQueue, DispatchWorkItem)] = []
+    private var settles: [(DispatchQueue, DispatchWorkItem)] = []
+    var holdSettles = false
 
     init(device: FakeDevice = FakeDevice()) {
         self.device = device
@@ -102,6 +112,8 @@ private final class HIDRig: @unchecked Sendable {
         }, schedule: { queue, delay, work in
             if delay == 10 {
                 self.lock.withLock { self.watchdogs.append((queue, work)) }
+            } else if delay == NuPhyHIDTransport.connectionSettleDelay, self.lock.withLock({ self.holdSettles }) {
+                self.lock.withLock { self.settles.append((queue, work)) }
             } else {
                 queue.async(execute: work)
             }
@@ -110,6 +122,15 @@ private final class HIDRig: @unchecked Sendable {
 
     func drain(_ transport: NuPhyHIDTransport) {
         for _ in 0..<8 { _ = transport.connectionState }
+    }
+
+    func fireSettles() {
+        let pending = lock.withLock {
+            let pending = settles
+            settles = []
+            return pending
+        }
+        for (queue, item) in pending { queue.sync(execute: item) }
     }
 
     func fireWatchdogs() {
@@ -352,4 +373,73 @@ func bluetoothDeduplicatesIdenticalEncodedFrames() throws {
 
     try transport.send(.idle)
     #expect(rig.device.reports.count == 3)
+}
+
+
+@Test("a new connection is announced as ready only after it settles")
+func newConnectionSettlesBeforeReady() throws {
+    let rig = HIDRig()
+    rig.holdSettles = true
+    let transport = rig.makeTransport()
+    guard case .connected(_, .halo75V2Bluetooth, .rebuilding) = transport.connectionState else {
+        Issue.record("expected a settling connection, got \(String(describing: transport.connectionState))")
+        return
+    }
+    rig.fireSettles()
+    guard case .connected(_, .halo75V2Bluetooth, .ready) = transport.connectionState else {
+        Issue.record("the settled connection never became ready")
+        return
+    }
+}
+
+@Test("keyboard wake: a removed device that IOKit still lists is not selected again")
+func wakeDoesNotReselectRemovedDevice() throws {
+    let rig = HIDRig()
+    let transport = rig.makeTransport()
+    rig.drain(transport)
+    let manager = rig.managers[0]
+    let woken = FakeDevice(2)
+    woken.error = nil
+    rig.device.error = .reportFailed(0x10000003)
+    manager.removeWhileStillListed(rig.device)
+    #expect(transport.connectionState == .disconnected)
+    manager.match(woken)
+    rig.drain(transport)
+    try transport.send(.working)
+    #expect(woken.reports.count == 1)
+    #expect(rig.device.reports.isEmpty)
+    #expect(manager.cancellationCount == 0)
+    #expect(rig.managers.count == 1)
+}
+
+@Test("a write to a device whose port is gone drops it without reopening every keyboard")
+func goneDeviceDoesNotTearDownManager() throws {
+    let rig = HIDRig()
+    let transport = rig.makeTransport()
+    rig.drain(transport)
+    let manager = rig.managers[0]
+    rig.device.error = .reportFailed(0x10000003)
+    #expect(throws: NuPhyHIDError.reportFailed(0x10000003)) { try transport.send(.working) }
+    rig.drain(transport)
+    #expect(manager.cancellationCount == 0)
+    #expect(rig.managers.count == 1)
+    #expect(transport.connectionState == .disconnected)
+    let woken = FakeDevice(3)
+    manager.match(woken)
+    rig.drain(transport)
+    try transport.send(.working)
+    #expect(woken.reports.count == 1)
+    #expect(manager.cancellationCount == 0)
+}
+
+@Test("a recycled identifier that IOKit matches again is usable")
+func recycledIdentifierRevives() throws {
+    let rig = HIDRig()
+    let transport = rig.makeTransport()
+    let manager = rig.managers[0]
+    manager.remove(rig.device)
+    manager.match(rig.device)
+    rig.drain(transport)
+    try transport.send(.working)
+    #expect(rig.device.reports.count == 1)
 }
