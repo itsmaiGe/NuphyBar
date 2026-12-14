@@ -43,6 +43,7 @@ On 2026-09-02 and 2026-09-03, the installed 0.5.12 build 28 candidate was exerci
 - Obtain local event samples for manual stop, approval cancellation, normal app exit, abnormal exit, and Stop-triggered continuation before changing task termination behavior. `SessionEnd` is a session event, not a universal per-turn cancellation event. No transcript parser or process-liveness inference was added.
 - Formal endurance runs of twenty physical reconnect cycles and ten controlled system sleep and wake cycles have not been performed. Automated coverage contains twenty simulated rebuild cycles.
 - This historical candidate did not renew USB states before the firmware's separate fifteen-minute timeout. Current source fixes this on the host by renewing active Halo USB states every five minutes; Bluetooth remains change-driven, and firmware is unchanged.
+- Current source also supersedes the historical notes above in four areas: the five-second fallback checks a single-fd file fingerprint (`dev`/`ino`/`size`/`mtime`/`ctime`) to skip unchanged reads while still driving Halo USB renewal; hooks record owning PID + start time so definitively exited processes clear stale active tasks automatically; diagnostics use append-only NDJSON with bounded locking and rotation; and BLE matching is scoped to supported vendor IDs with wire-frame deduplication.
 
 ## Deployment status
 

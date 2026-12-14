@@ -1,4 +1,4 @@
-public enum AgentLightCommand: Equatable, Sendable {
+public enum AgentLightCommand: Codable, Equatable, Sendable {
     case idle
     case working
     case toolRunning
@@ -6,6 +6,25 @@ public enum AgentLightCommand: Equatable, Sendable {
     case waiting
     case complete
     case error
+
+    public var isActive: Bool {
+        switch self {
+        case .working, .toolRunning, .outputting, .waiting: true
+        case .idle, .complete, .error: false
+        }
+    }
+
+    var priority: Int {
+        switch self {
+        case .idle: 0
+        case .complete: 1
+        case .working: 2
+        case .outputting: 3
+        case .toolRunning: 4
+        case .waiting: 5
+        case .error: 6
+        }
+    }
 }
 
 public enum DirectStatusEncoder {

@@ -23,15 +23,14 @@ public struct AgentLightTransmissionLock: Sendable {
     }
 
     public func withLock<T>(_ operation: () throws -> T) throws -> T {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let descriptor = Darwin.open(
-            url.path,
-            O_CREAT | O_RDWR | O_EXLOCK | O_CLOEXEC,
-            S_IRUSR | S_IWUSR
-        )
+        var descriptor = Darwin.open(url.path, O_CREAT | O_RDWR | O_EXLOCK | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        if descriptor < 0, errno == ENOENT {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            descriptor = Darwin.open(url.path, O_CREAT | O_RDWR | O_EXLOCK | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        }
         guard descriptor >= 0 else { throw AgentLightTransmissionLockError.openFailed }
         defer { Darwin.close(descriptor) }
         return try operation()

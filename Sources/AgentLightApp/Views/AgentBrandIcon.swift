@@ -3,33 +3,35 @@ import AgentLightCore
 import SwiftUI
 
 struct AgentBrandIcon: View {
+    @MainActor private static var imageCache: [AgentProvider: NSImage] = [:]
+
     let provider: AgentProvider
     var size: CGFloat = 24
 
     var body: some View {
         Group {
-            switch provider {
-            case .codex, .claudeCode, .grokBuild, .hermes, .openClaw, .antigravity:
-                if let image = brandImage {
-                    Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                } else {
-                    ResourceFallbackMark(provider: provider)
-                }
-            case .openCode:
+            if provider == .openCode {
                 OpenCodeBrandMark()
+            } else if let image = Self.cachedImage(for: provider) {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                ResourceFallbackMark(provider: provider)
             }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 
-    private var brandImage: NSImage? {
+    @MainActor
+    private static func cachedImage(for provider: AgentProvider) -> NSImage? {
+        if let cached = imageCache[provider] { return cached }
         guard let asset = AgentBrandAsset.forProvider(provider),
               let url = Bundle.main.url(forResource: asset.name, withExtension: asset.extension),
               let image = NSImage(contentsOf: url) else { return nil }
         image.isTemplate = provider == .codex
+        imageCache[provider] = image
         return image
     }
 }
@@ -57,15 +59,13 @@ private struct ResourceFallbackMark: View {
     var body: some View {
         switch provider {
         case .codex:
-            Image(systemName: "sparkle")
-                .font(.system(size: 17, weight: .semibold))
+            Image(systemName: "sparkle").font(.system(size: 17, weight: .semibold))
         case .claudeCode:
             Text("A")
                 .font(.system(size: 18, weight: .bold, design: .serif))
                 .foregroundStyle(Color(red: 0.83, green: 0.39, blue: 0.25))
         case .grokBuild, .hermes, .openClaw, .antigravity:
-            Image(systemName: "app.dashed")
-                .font(.system(size: 17, weight: .regular))
+            Image(systemName: "app.dashed").font(.system(size: 17, weight: .regular))
         case .openCode:
             EmptyView()
         }
@@ -89,41 +89,15 @@ private struct OpenCodeBrandMark: View {
             let xOffset = (size.width - 300 * scale) / 2
             let yOffset = (size.height - 300 * scale) / 2
             let palette = colorScheme == .dark ? OpenCodeBrandPalette.dark : .light
-
-            let primaryRects = [
-                CGRect(x: 30, y: 0, width: 240, height: 60),
-                CGRect(x: 30, y: 60, width: 60, height: 60),
-                CGRect(x: 210, y: 60, width: 60, height: 60),
-                CGRect(x: 30, y: 120, width: 240, height: 180),
-            ]
-
-            for rect in primaryRects {
-                context.fill(
-                    Path(scaled(rect, by: scale, xOffset: xOffset, yOffset: yOffset)),
-                    with: .color(Color(rgb: palette.primaryRGB))
-                )
+            let rect: (CGFloat, CGFloat, CGFloat, CGFloat) -> Path = { x, y, w, h in
+                Path(CGRect(x: xOffset + x * scale, y: yOffset + y * scale, width: w * scale, height: h * scale))
             }
-
-            let secondaryRect = CGRect(x: 90, y: 120, width: 120, height: 120)
-            context.fill(
-                Path(scaled(secondaryRect, by: scale, xOffset: xOffset, yOffset: yOffset)),
-                with: .color(Color(rgb: palette.secondaryRGB))
-            )
+            let primary = Color(rgb: palette.primaryRGB)
+            for (x, y, w, h) in [(30, 0, 240, 60), (30, 60, 60, 60), (210, 60, 60, 60), (30, 120, 240, 180)] as [(CGFloat, CGFloat, CGFloat, CGFloat)] {
+                context.fill(rect(x, y, w, h), with: .color(primary))
+            }
+            context.fill(rect(90, 120, 120, 120), with: .color(Color(rgb: palette.secondaryRGB)))
         }
-    }
-
-    private func scaled(
-        _ rect: CGRect,
-        by scale: CGFloat,
-        xOffset: CGFloat,
-        yOffset: CGFloat
-    ) -> CGRect {
-        CGRect(
-            x: xOffset + rect.minX * scale,
-            y: yOffset + rect.minY * scale,
-            width: rect.width * scale,
-            height: rect.height * scale
-        )
     }
 }
 

@@ -12,17 +12,20 @@ enum IntegrationStatus: Sendable, Equatable {
 actor IntegrationController {
     private let installer: IntegrationInstaller
     private let homeURL = FileManager.default.homeDirectoryForCurrentUser
+    private var didMigrate = false
 
     init(helperPath: String) {
-        let installer = IntegrationInstaller(helperPath: helperPath)
-        self.installer = installer
-        try? installer.migrateLegacyArtifacts()
+        self.installer = IntegrationInstaller(helperPath: helperPath)
     }
 
     func statuses() -> [AgentProvider: IntegrationStatus] {
-        Dictionary(uniqueKeysWithValues: AgentProvider.allCases.map { provider in
+        if !didMigrate {
+            didMigrate = true
+            try? installer.migrateLegacyArtifacts()
+        }
+        return Dictionary(uniqueKeysWithValues: AgentProvider.allCases.map { provider in
             if installer.isInstalled(provider) {
-                return (provider, installer.isReady(provider) ? .installed : .needsReview)
+                return (provider, installer.isCodexTrusted(provider) ? .installed : .needsReview)
             }
             return (provider, isAvailable(provider) ? .available : .unavailable)
         })
@@ -37,42 +40,31 @@ actor IntegrationController {
     }
 
     private func isAvailable(_ provider: AgentProvider) -> Bool {
-        switch provider {
-        case .codex:
-            return FileManager.default.fileExists(atPath: homeURL.appending(path: ".codex").path)
-        case .claudeCode:
-            return FileManager.default.fileExists(atPath: homeURL.appending(path: ".claude").path)
-        case .openCode:
-            let paths = [
-                homeURL.appending(path: ".config/opencode").path,
-                "/opt/homebrew/bin/opencode",
-                "/usr/local/bin/opencode",
-            ]
-            return paths.contains { FileManager.default.fileExists(atPath: $0) }
-        case .grokBuild:
-            return FileManager.default.fileExists(atPath: homeURL.appending(path: ".grok").path)
-        case .hermes:
-            let paths = [
-                homeURL.appending(path: ".hermes").path,
-                homeURL.appending(path: ".local/bin/hermes").path,
-                "/opt/homebrew/bin/hermes",
-                "/usr/local/bin/hermes",
-            ]
-            return paths.contains { FileManager.default.fileExists(atPath: $0) }
-        case .openClaw:
-            let paths = [
-                homeURL.appending(path: ".openclaw").path,
-                homeURL.appending(path: ".local/bin/openclaw").path,
-                "/opt/homebrew/bin/openclaw",
-                "/usr/local/bin/openclaw",
-            ]
-            return paths.contains { FileManager.default.fileExists(atPath: $0) }
-        case .antigravity:
-            return NSWorkspace.shared.urlForApplication(
-                withBundleIdentifier: "com.google.antigravity"
-            ) != nil || FileManager.default.fileExists(
-                atPath: homeURL.appending(path: ".gemini/antigravity").path
-            )
+        let fm = FileManager.default
+        let paths: [String] = switch provider {
+        case .codex: [homeURL.appending(path: ".codex").path]
+        case .claudeCode: [homeURL.appending(path: ".claude").path]
+        case .openCode: [
+            homeURL.appending(path: ".config/opencode").path,
+            "/opt/homebrew/bin/opencode", "/usr/local/bin/opencode",
+        ]
+        case .grokBuild: [homeURL.appending(path: ".grok").path]
+        case .hermes: [
+            homeURL.appending(path: ".hermes").path,
+            homeURL.appending(path: ".local/bin/hermes").path,
+            "/opt/homebrew/bin/hermes", "/usr/local/bin/hermes",
+        ]
+        case .openClaw: [
+            homeURL.appending(path: ".openclaw").path,
+            homeURL.appending(path: ".local/bin/openclaw").path,
+            "/opt/homebrew/bin/openclaw", "/usr/local/bin/openclaw",
+        ]
+        case .antigravity: [homeURL.appending(path: ".gemini/antigravity").path]
         }
+        if provider == .antigravity,
+           NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity") != nil {
+            return true
+        }
+        return paths.contains { fm.fileExists(atPath: $0) }
     }
 }

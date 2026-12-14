@@ -14,6 +14,9 @@ func codexSessionEndTimeout() throws {
     let groups = try #require(hooks["SessionEnd"] as? [[String: Any]])
     let handlers = try #require(groups.first?["hooks"] as? [[String: Any]])
     #expect(handlers.first?["timeout"] as? Int == 3)
+    let interruptGroups = try #require(hooks["Interrupt"] as? [[String: Any]])
+    let interruptHandlers = try #require(interruptGroups.first?["hooks"] as? [[String: Any]])
+    #expect(interruptHandlers.first?["timeout"] as? Int == 3)
 }
 
 @Test("Codex install enables hooks and preserves notify plus existing hooks")
@@ -145,6 +148,15 @@ func codexIntegrationRecognizesTrustedHooks() throws {
     trusted_hash = "sha256:six"
     """
     try Data(withToolTrust.utf8).write(to: home.appending(path: ".codex/config.toml"))
+    #expect(!installer.isReady(.codex))
+
+    let withInterruptTrust = withToolTrust + """
+
+
+    [hooks.state."\(hooksPath):interrupt:0:0"]
+    trusted_hash = "sha256:seven"
+    """
+    try Data(withInterruptTrust.utf8).write(to: home.appending(path: ".codex/config.toml"))
     #expect(installer.isReady(.codex))
 }
 
@@ -167,6 +179,8 @@ func claudeInstallIsSurgical() throws {
     let installed = try json(at: claude.appending(path: "settings.json"))
     let installedHooks = try #require(installed["hooks"] as? [String: Any])
     #expect(installedHooks["PostToolUse"] != nil)
+    #expect(installedHooks["StopFailure"] != nil)
+    #expect(installedHooks["Interrupt"] != nil)
     let notificationGroups = try #require(installedHooks["Notification"] as? [[String: Any]])
     #expect(notificationGroups.contains { $0["matcher"] as? String == "agent_needs_input|elicitation_dialog" })
 
@@ -298,9 +312,66 @@ func hermesUsesLifecyclePlugin() throws {
     #expect(source.contains("pre_llm_call"))
     #expect(source.contains("pre_approval_request"))
     #expect(source.contains("on_session_finalize"))
+    #expect(source.contains(#"HELPER = "/Applications/NuphyBar.app/Contents/Helpers/agent-light""#))
+    #expect(!source.contains(#"\/"#))
     let config = try String(contentsOf: home.appending(path: ".hermes/config.yaml"), encoding: .utf8)
     #expect(config.contains("- nuphybar"))
     #expect(installer.isInstalled(.hermes))
+}
+
+@Test("Hermes config edit preserves two-space list indentation under enabled")
+func hermesPreservesTwoSpaceListIndent() throws {
+    let home = try temporaryHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let hermes = home.appending(path: ".hermes", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: hermes, withIntermediateDirectories: true)
+    let original = """
+    plugins:
+      enabled:
+      - existing-plugin
+    """
+    try Data(original.utf8).write(to: hermes.appending(path: "config.yaml"))
+    let installer = IntegrationInstaller(homeURL: home, helperPath: "/Applications/NuphyBar.app/Contents/Helpers/agent-light")
+    try installer.install(.hermes)
+    let updated = try String(contentsOf: hermes.appending(path: "config.yaml"), encoding: .utf8)
+    #expect(updated.contains("  enabled:\n  - nuphybar\n  - existing-plugin"))
+}
+
+@Test("migrating legacy installs upgrades older six-hook Codex and Claude configurations")
+func legacyMigrationUpgradesCodexAndClaudeHooks() throws {
+    let home = try temporaryHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let helper = "/Applications/NuphyBar.app/Contents/Helpers/agent-light"
+
+    let codexDir = home.appending(path: ".codex", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+    let oldCodexHooks: [String: Any] = [
+        "hooks": [
+            "Stop": [["hooks": [["type": "command", "command": "'\(helper)' hook codex Stop", "timeout": 10]]]],
+        ],
+    ]
+    try JSONSerialization.data(withJSONObject: oldCodexHooks).write(to: codexDir.appending(path: "hooks.json"))
+
+    let claudeDir = home.appending(path: ".claude", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+    let oldClaudeSettings: [String: Any] = [
+        "hooks": [
+            "Stop": [["hooks": [["type": "command", "command": "'\(helper)' hook claude-code Stop", "timeout": 10]]]],
+        ],
+    ]
+    try JSONSerialization.data(withJSONObject: oldClaudeSettings).write(to: claudeDir.appending(path: "settings.json"))
+
+    let installer = IntegrationInstaller(homeURL: home, helperPath: helper)
+    try installer.migrateLegacyArtifacts()
+
+    let codexRoot = try json(at: codexDir.appending(path: "hooks.json"))
+    let codexHooks = try #require(codexRoot["hooks"] as? [String: Any])
+    #expect(codexHooks["Interrupt"] != nil)
+
+    let claudeRoot = try json(at: claudeDir.appending(path: "settings.json"))
+    let claudeHooks = try #require(claudeRoot["hooks"] as? [String: Any])
+    #expect(claudeHooks["StopFailure"] != nil)
+    #expect(claudeHooks["Interrupt"] != nil)
 }
 
 @Test("Hermes removal only edits its plugins enabled list")

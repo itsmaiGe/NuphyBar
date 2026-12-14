@@ -158,3 +158,21 @@ func aulaPowerEvents() {
     #expect(monitor.pauseReason(secureInput: true) == .secureInput)
     withExtendedLifetime(monitor) {}
 }
+
+@MainActor
+@Test("AULA restores idle when target reverts during an in-flight working write")
+func aulaRevertsAfterInFlightWrite() async {
+    let keyboard = AULAKeyboard(), environment = AULAEnvironment()
+    let controller = makeController(keyboard, environment)
+    controller.update(.idle)
+    await settle(controller)
+
+    await keyboard.configure(hold: true)
+    controller.update(.working)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while await keyboard.held == nil, ContinuousClock.now < deadline { await Task.yield() }
+    controller.update(.idle)
+    await keyboard.release()
+    await settle(controller)
+    #expect(await keyboard.commands == [.idle, .working, .idle])
+}

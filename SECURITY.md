@@ -14,7 +14,7 @@ NuphyBar is local-only:
 
 - it does not read or store keystrokes;
 - it does not send prompts or responses to another service;
-- Agent hooks record only provider, coarse lifecycle status, local session identifier, and timestamp;
+- Agent hooks record only provider, coarse lifecycle status, local session identifier, timestamp, and (when available) the owning Agent process PID and start time for stale-session cleanup;
 - the app sends a two-byte HID output report to a locally connected NuPhy BLE keyboard;
 - no analytics or telemetry service is bundled.
 

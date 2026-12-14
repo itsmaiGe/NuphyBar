@@ -59,18 +59,10 @@ struct KeyboardSettingsView: View {
                 LightStatusList(profile: lightingProfile)
             }
 
-            if let notice = model.aulaNotice {
-                SettingsNotice(text: notice, isError: false)
-            }
-            if let keyboardError = model.keyboardError {
-                SettingsNotice(text: keyboardError, isError: true)
-            }
-            if let agentStateError = model.agentStateError {
-                SettingsNotice(text: agentStateError, isError: true)
-            }
-            if let diagnosticsError = model.diagnosticsError {
-                SettingsNotice(text: diagnosticsError, isError: true)
-            }
+            if let notice = model.aulaNotice { SettingsNotice(text: notice, isError: false) }
+            if let keyboardError = model.keyboardError { SettingsNotice(text: keyboardError, isError: true) }
+            if let agentStateError = model.agentStateError { SettingsNotice(text: agentStateError, isError: true) }
+            if let diagnosticsError = model.diagnosticsError { SettingsNotice(text: diagnosticsError, isError: true) }
         }
     }
 
@@ -83,8 +75,7 @@ struct KeyboardSettingsView: View {
         if model.aulaNotice != nil { return .orange }
         if model.keyboardError != nil { return .red }
         if model.isDeliveryReady { return .green }
-        if model.hidAccessState == .granted { return .orange }
-        return .red
+        return model.hidAccessState == .granted ? .orange : .red
     }
 
     private var statusText: String {
@@ -102,7 +93,8 @@ struct KeyboardSettingsView: View {
     }
 
     private var lightingProfile: KeyboardLightingProfile {
-        KeyboardLightingProfile(productName: model.keyboardModel)
+        model.keyboardProfile.map(KeyboardLightingProfile.init)
+            ?? KeyboardLightingProfile(productName: model.keyboardModel)
     }
 }
 
@@ -112,20 +104,25 @@ enum KeyboardLightingProfile: Equatable {
     case halo75USB
     case aulaF99ProBluetooth
 
+    init(profile: NuPhyHIDDeviceProfile) {
+        switch profile {
+        case .halo75V2USB: self = .halo75USB
+        case .halo75V2Bluetooth: self = .halo75Bluetooth
+        case .air60V2Bluetooth: self = .air60Bluetooth
+        case .aulaF99ProBluetooth: self = .aulaF99ProBluetooth
+        }
+    }
+
     init(productName: String?) {
-        guard let productName else {
+        guard let name = productName?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             self = .air60Bluetooth
             return
         }
-        if productName.caseInsensitiveCompare("NuPhy Halo75 V2 NuphyBar") == .orderedSame {
+        if name.caseInsensitiveCompare("NuPhy Halo75 V2 NuphyBar") == .orderedSame {
             self = .halo75USB
-        } else if productName.trimmingCharacters(in: .whitespacesAndNewlines)
-            .caseInsensitiveCompare("AULA-F99Pro 5.0") == .orderedSame {
+        } else if name.caseInsensitiveCompare("AULA-F99Pro 5.0") == .orderedSame {
             self = .aulaF99ProBluetooth
-        } else if productName.range(
-            of: #"^NuPhy Halo75 V2(?:-[1-3])?$"#,
-            options: [.regularExpression, .caseInsensitive]
-        ) != nil {
+        } else if name.range(of: #"^NuPhy Halo75 V2(?:-[1-3])?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
             self = .halo75Bluetooth
         } else {
             self = .air60Bluetooth
@@ -135,64 +132,71 @@ enum KeyboardLightingProfile: Equatable {
 
 private struct LightStatusList: View {
     @Environment(\.appLanguage) private var language
+    @Environment(\.isSettingsWindowVisible) private var isWindowVisible
     let profile: KeyboardLightingProfile
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 12.0)) { timeline in
-            let time = timeline.date.timeIntervalSinceReferenceDate
-            VStack(spacing: 0) {
-                switch profile {
-                case .halo75USB:
-                    row(.thinking, title: language.text(.thinking), detail: language.text(.redBreath), time: time)
-                    row(.toolRunning, title: language.text(.toolRunning), detail: language.text(.solidRed), time: time)
-                    row(.outputting, title: language.text(.outputting), detail: language.text(.yellowBreath), time: time)
-                    row(.permissionRequired, title: language.text(.permissionRequired), detail: language.text(.blueFastBreath), time: time)
-                    row(.solidGreen, title: language.text(.taskComplete), detail: language.text(.solidGreen), time: time)
-                    row(.error, title: language.text(.error), detail: language.text(.redFlash), time: time)
-                case .halo75Bluetooth:
-                    row(.thinking, title: language.text(.working), detail: language.text(.redBreath), time: time)
-                    row(.permissionRequired, title: language.text(.waiting), detail: language.text(.blueFastBreath), time: time)
-                    row(.solidGreen, title: language.text(.taskComplete), detail: language.text(.solidGreen), time: time)
-                case .air60Bluetooth:
-                    row(.working, title: language.text(.working), detail: language.text(.blueFlow), time: time)
-                    row(.waiting, title: language.text(.waiting), detail: language.text(.amberFlash), time: time)
-                    row(.complete, title: language.text(.taskComplete), detail: language.text(.greenBreath), time: time)
-                case .aulaF99ProBluetooth:
-                    row(.toolRunning, title: language.text(.working), detail: language.text(.fullKeyboardRed), time: time)
-                    row(.toolRunning, title: language.text(.toolRunning), detail: language.text(.fullKeyboardRed), time: time)
-                    row(.solidYellow, title: language.text(.outputting), detail: language.text(.fullKeyboardYellow), time: time)
-                    row(.solidBlue, title: language.text(.permissionRequired), detail: language.text(.fullKeyboardBlue), time: time)
-                    row(.solidGreen, title: language.text(.taskComplete), detail: language.text(.fullKeyboardGreen), time: time)
-                    row(.toolRunning, title: language.text(.error), detail: language.text(.fullKeyboardRed), time: time)
+        VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
+                HStack(spacing: 9) {
+                    strip(item.effect)
+                        .frame(width: 18)
+
+                    Text(language.text(item.title))
+                        .font(.system(size: SettingsLayout.primaryTextSize, weight: .regular))
+
+                    Spacer()
+
+                    Text(language.text(item.detail))
+                        .font(.system(size: SettingsLayout.secondaryTextSize))
+                        .foregroundStyle(NuphyBarTheme.secondaryText)
                 }
-                row(.idle, title: language.text(.idle), detail: language.text(.factoryEffect), time: time)
+                .frame(height: SettingsLayout.lightRowHeight)
             }
         }
     }
 
-    private func row(
-        _ effect: LightStripEffect,
-        title: String,
-        detail: String,
-        time: TimeInterval
-    ) -> some View {
-        HStack(spacing: 9) {
-            LightStripPreview(
-                effect: effect,
-                time: time,
-                size: CGSize(width: 7, height: 26)
-            )
-            .frame(width: 18)
-
-            Text(title)
-                .font(.system(size: SettingsLayout.primaryTextSize, weight: .regular))
-
-            Spacer()
-
-            Text(detail)
-                .font(.system(size: SettingsLayout.secondaryTextSize))
-                .foregroundStyle(NuphyBarTheme.secondaryText)
+    @ViewBuilder
+    private func strip(_ effect: LightStripEffect) -> some View {
+        let size = CGSize(width: 7, height: 26)
+        if effect.isAnimated {
+            TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: !isWindowVisible)) { timeline in
+                LightStripPreview(effect: effect, time: timeline.date.timeIntervalSinceReferenceDate, size: size)
+            }
+        } else {
+            LightStripPreview(effect: effect, time: 0, size: size)
         }
-        .frame(height: SettingsLayout.lightRowHeight)
+    }
+
+    private var rows: [(effect: LightStripEffect, title: AppText, detail: AppText)] {
+        let active: [(LightStripEffect, AppText, AppText)] = switch profile {
+        case .halo75USB: [
+            (.thinking, .thinking, .redBreath),
+            (.toolRunning, .toolRunning, .solidRed),
+            (.outputting, .outputting, .yellowBreath),
+            (.permissionRequired, .permissionRequired, .blueFastBreath),
+            (.solidGreen, .taskComplete, .solidGreen),
+            (.error, .error, .redFlash),
+        ]
+        case .halo75Bluetooth: [
+            (.thinking, .working, .redBreath),
+            (.permissionRequired, .waiting, .blueFastBreath),
+            (.solidGreen, .taskComplete, .solidGreen),
+        ]
+        case .air60Bluetooth: [
+            (.working, .working, .blueFlow),
+            (.waiting, .waiting, .amberFlash),
+            (.complete, .taskComplete, .greenBreath),
+        ]
+        case .aulaF99ProBluetooth: [
+            (.toolRunning, .working, .fullKeyboardRed),
+            (.toolRunning, .toolRunning, .fullKeyboardRed),
+            (.solidYellow, .outputting, .fullKeyboardYellow),
+            (.solidBlue, .permissionRequired, .fullKeyboardBlue),
+            (.solidGreen, .taskComplete, .fullKeyboardGreen),
+            (.toolRunning, .error, .fullKeyboardRed),
+        ]
+        }
+        return active + [(.idle, .idle, .factoryEffect)]
     }
 }

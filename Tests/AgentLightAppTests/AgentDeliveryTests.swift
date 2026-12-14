@@ -134,3 +134,24 @@ func bluetoothStaysChangeDriven() throws {
     delivery.finish(first, succeeded: true, now: 0)
     #expect(delivery.begin(now: 3600) == nil)
 }
+
+@Test("returning to a prior command while another write is in flight restores the keyboard")
+func aToBToARestoresTarget() throws {
+    var delivery = readyDelivery()
+    let a = try begin(&delivery)
+    let finishedA = delivery.finish(a, succeeded: true)
+    #expect(finishedA)
+
+    delivery.update(command: .complete, revision: 2)
+    let b = try begin(&delivery)
+    delivery.update(command: .working, revision: 3)
+
+    let finishedB = delivery.finish(b, succeeded: true)
+    #expect(!finishedB)
+    #expect(delivery.accepted?.target.command == .complete)
+    let restore = try begin(&delivery)
+    #expect(restore.target.command == .working)
+    let finishedRestore = delivery.finish(restore, succeeded: true)
+    #expect(finishedRestore)
+    #expect(delivery.begin() == nil)
+}

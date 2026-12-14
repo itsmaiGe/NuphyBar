@@ -20,23 +20,23 @@ public enum NuPhyHIDError: LocalizedError, CustomStringConvertible, Equatable, S
 
     public var description: String {
         switch self {
-        case .permissionDenied: return "keyboard HID access has not been granted"
-        case .managerOpenFailed(let status): return "could not open the HID manager (\(hex(status)))"
-        case .deviceNotConnected: return "no compatible keyboard is connected"
-        case .reportFailed(let status): return "sending a keyboard report failed (\(hex(status)))"
-        case .connectionChanged: return "the keyboard connection changed before delivery"
-        case .cancellationTimedOut: return "the HID manager did not finish cancelling"
+        case .permissionDenied: "keyboard HID access has not been granted"
+        case .managerOpenFailed(let status): "could not open the HID manager (\(hex(status)))"
+        case .deviceNotConnected: "no compatible keyboard is connected"
+        case .reportFailed(let status): "sending a keyboard report failed (\(hex(status)))"
+        case .connectionChanged: "the keyboard connection changed before delivery"
+        case .cancellationTimedOut: "the HID manager did not finish cancelling"
         }
     }
 
     public var errorDescription: String? {
         switch self {
-        case .permissionDenied: return "需要允许 NuphyBar 访问键盘 HID 接口"
-        case .managerOpenFailed: return "无法访问 macOS HID 设备管理器"
-        case .deviceNotConnected: return "未找到已连接的 NuphyBar 兼容键盘"
-        case .reportFailed: return "无法向键盘发送灯光状态"
-        case .connectionChanged: return "键盘连接已变化，正在同步最新状态"
-        case .cancellationTimedOut: return "键盘连接清理超时，等待系统释放接口"
+        case .permissionDenied: "需要允许 NuphyBar 访问键盘 HID 接口"
+        case .managerOpenFailed: "无法访问 macOS HID 设备管理器"
+        case .deviceNotConnected: "未找到已连接的 NuphyBar 兼容键盘"
+        case .reportFailed: "无法向键盘发送灯光状态"
+        case .connectionChanged: "键盘连接已变化，正在同步最新状态"
+        case .cancellationTimedOut: "键盘连接清理超时，等待系统释放接口"
         }
     }
 
@@ -63,17 +63,17 @@ public enum NuPhyHIDDeliveryState: Equatable, Sendable {
     case recovering(NuPhyHIDError)
 }
 
-public enum NuPhyHIDConnectionState: Equatable, Sendable {
-    case disconnected
-    case connected(productName: String, delivery: NuPhyHIDDeliveryState)
-    case unavailable(NuPhyHIDError)
-}
-
-enum NuPhyHIDDeviceProfile: Int, Equatable, Sendable {
+public enum NuPhyHIDDeviceProfile: Int, Equatable, Sendable {
     case halo75V2USB = 0
     case halo75V2Bluetooth = 1
     case air60V2Bluetooth = 2
     case aulaF99ProBluetooth = 3
+}
+
+public enum NuPhyHIDConnectionState: Equatable, Sendable {
+    case disconnected
+    case connected(productName: String, profile: NuPhyHIDDeviceProfile, delivery: NuPhyHIDDeliveryState)
+    case unavailable(NuPhyHIDError)
 }
 
 public final class NuPhyHIDTransport: @unchecked Sendable {
@@ -83,6 +83,13 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
                 kIOHIDTransportKey as String: "Bluetooth Low Energy",
                 kIOHIDDeviceUsagePageKey as String: 1,
                 kIOHIDDeviceUsageKey as String: 6,
+                kIOHIDVendorIDKey as String: 0x19F5,
+            ],
+            [
+                kIOHIDTransportKey as String: "Bluetooth Low Energy",
+                kIOHIDDeviceUsagePageKey as String: 1,
+                kIOHIDDeviceUsageKey as String: 6,
+                kIOHIDVendorIDKey as String: 0x3554,
             ],
             [
                 kIOHIDVendorIDKey as String: 0x19F5,
@@ -93,24 +100,32 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
 
     public let connectionStates: AsyncStream<NuPhyHIDConnectionState>
 
+    private struct SelectedDevice {
+        let device: any HIDDeviceHandle
+        let properties: HIDDeviceProperties
+        let profile: NuPhyHIDDeviceProfile
+        let identity: HIDConnectionIdentity
+
+        var trimmedName: String {
+            properties.productName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "兼容键盘"
+        }
+    }
+
     private let queue = DispatchQueue(label: "com.maige.NuphyBar.HID")
     private let queueKey = DispatchSpecificKey<Bool>()
     private let stateContinuation: AsyncStream<NuPhyHIDConnectionState>.Continuation
     private let makeManager: HIDManagerFactory
     private let checkAccess: @Sendable () -> NuPhyHIDAccessState
     private let diagnostics: RecoveryDiagnostics
+    private let transmissionLock: AgentLightTransmissionLock
     private let schedule: @Sendable (DispatchQueue, TimeInterval, DispatchWorkItem) -> Void
     private var manager: (any HIDManagerSession)?
     private var activeSessionID: UUID?
     private var lastAULASuccess: (connection: HIDConnectionIdentity, command: AgentLightCommand, time: TimeInterval)?
+    private var lastBLEMask: (connection: HIDConnectionIdentity, mask: UInt8)?
     private var cancellingSessionID: UUID?
-    private struct SelectedDevice {
-        let device: any HIDDeviceHandle
-        let profile: NuPhyHIDDeviceProfile
-        let identity: HIDConnectionIdentity
-    }
     private var selectedDevice: SelectedDevice?
-    private var recoveryProductName: String?
+    private var recoveryDevice: (productName: String, profile: NuPhyHIDDeviceProfile)?
     private var currentState: NuPhyHIDConnectionState?
     private var reconnectBackoff = HIDReconnectBackoff()
     private var restartWorkItem: DispatchWorkItem?
@@ -124,19 +139,21 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
         })
     }
 
-    init(checkAccess: @escaping @Sendable () -> NuPhyHIDAccessState,
-         diagnostics: RecoveryDiagnostics = RecoveryDiagnostics(),
-         makeManager: @escaping HIDManagerFactory,
-         schedule: @escaping @Sendable (DispatchQueue, TimeInterval, DispatchWorkItem) -> Void = {
-             queue, delay, item in queue.asyncAfter(deadline: .now() + delay, execute: item)
-         }) {
+    init(
+        checkAccess: @escaping @Sendable () -> NuPhyHIDAccessState,
+        diagnostics: RecoveryDiagnostics = RecoveryDiagnostics(),
+        transmissionLock: AgentLightTransmissionLock = AgentLightTransmissionLock(),
+        makeManager: @escaping HIDManagerFactory,
+        schedule: @escaping @Sendable (DispatchQueue, TimeInterval, DispatchWorkItem) -> Void = {
+            queue, delay, item in queue.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    ) {
         self.checkAccess = checkAccess
         self.diagnostics = diagnostics
+        self.transmissionLock = transmissionLock
         self.makeManager = makeManager
         self.schedule = schedule
-        let stream = AsyncStream<NuPhyHIDConnectionState>.makeStream(
-            bufferingPolicy: .bufferingNewest(1)
-        )
+        let stream = AsyncStream<NuPhyHIDConnectionState>.makeStream(bufferingPolicy: .bufferingNewest(1))
         connectionStates = stream.stream
         stateContinuation = stream.continuation
         queue.setSpecific(key: queueKey, value: true)
@@ -163,9 +180,9 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
 
     public static var accessState: NuPhyHIDAccessState {
         switch IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) {
-        case kIOHIDAccessTypeGranted: return .granted
-        case kIOHIDAccessTypeDenied: return .denied
-        default: return .unknown
+        case kIOHIDAccessTypeGranted: .granted
+        case kIOHIDAccessTypeDenied: .denied
+        default: .unknown
         }
     }
 
@@ -184,13 +201,8 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
         productID: Int? = nil
     ) -> Bool {
         profile(
-            productName: productName,
-            transport: transport,
-            maxOutputReportSize: maxOutputReportSize,
-            usagePage: usagePage,
-            usage: usage,
-            vendorID: vendorID,
-            productID: productID
+            productName: productName, transport: transport, maxOutputReportSize: maxOutputReportSize,
+            usagePage: usagePage, usage: usage, vendorID: vendorID, productID: productID
         ) != nil
     }
 
@@ -204,64 +216,57 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
         productID: Int?
     ) -> NuPhyHIDDeviceProfile? {
         guard let productName, let maxOutputReportSize else { return nil }
-
-        let normalizedProductName = productName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = productName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if transport == "Bluetooth Low Energy",
-           normalizedProductName.caseInsensitiveCompare("AULA-F99Pro 5.0") == .orderedSame,
-           vendorID == 0x3554,
-           productID == 0xFA07,
-           usagePage == 0x01,
-           usage == 0x06,
+           name.caseInsensitiveCompare("AULA-F99Pro 5.0") == .orderedSame,
+           vendorID == 0x3554, productID == 0xFA07, usagePage == 0x01, usage == 0x06,
            maxOutputReportSize >= AULAF99ProRealtimeProtocol.reportLength {
             return .aulaF99ProBluetooth
         }
 
-        guard normalizedProductName.range(
-            of: "NuPhy",
-            options: [.anchored, .caseInsensitive]
-        ) != nil else { return nil }
+        guard name.range(of: "NuPhy", options: [.anchored, .caseInsensitive]) != nil else { return nil }
 
         if transport == "USB",
-           normalizedProductName.caseInsensitiveCompare("NuPhy Halo75 V2 NuphyBar") == .orderedSame,
-           vendorID == 0x19F5,
-           productID == 0x32F5,
-           usagePage == 0xFF60,
-           usage == 0x61,
+           name.caseInsensitiveCompare("NuPhy Halo75 V2 NuphyBar") == .orderedSame,
+           vendorID == 0x19F5, productID == 0x32F5, usagePage == 0xFF60, usage == 0x61,
            maxOutputReportSize >= Halo75V2RawHIDProtocol.reportLength {
             return .halo75V2USB
         }
 
-        if transport == "Bluetooth Low Energy",
-           maxOutputReportSize >= 2,
-           vendorID == 0x19F5 {
-            if productID == 0x3246,
-               isBluetoothProduct(normalizedProductName, model: "Halo75 V2") {
+        if transport == "Bluetooth Low Energy", maxOutputReportSize >= 2, vendorID == 0x19F5 {
+            if productID == 0x3246, isBluetoothProduct(name, model: "Halo75 V2") {
                 return .halo75V2Bluetooth
             }
-            if isBluetoothProduct(normalizedProductName, model: "Air60 V2") {
+            if isBluetoothProduct(name, model: "Air60 V2") {
                 return .air60V2Bluetooth
             }
         }
         return nil
     }
 
+    private static func profile(for properties: HIDDeviceProperties) -> NuPhyHIDDeviceProfile? {
+        profile(
+            productName: properties.productName,
+            transport: properties.transport,
+            maxOutputReportSize: properties.maxOutputReportSize,
+            usagePage: properties.usagePage,
+            usage: properties.usage,
+            vendorID: properties.vendorID,
+            productID: properties.productID
+        )
+    }
+
     private static func isBluetoothProduct(_ productName: String, model: String) -> Bool {
         let baseName = "NuPhy \(model)"
-        if productName.caseInsensitiveCompare(baseName) == .orderedSame {
-            return true
+        if productName.caseInsensitiveCompare(baseName) == .orderedSame { return true }
+        return (1...3).contains {
+            productName.caseInsensitiveCompare("\(baseName)-\($0)") == .orderedSame
         }
-        for channel in 1...3 where
-            productName.caseInsensitiveCompare("\(baseName)-\(channel)") == .orderedSame {
-            return true
-        }
-        return false
     }
 
     public func refresh() {
-        queue.async { [weak self] in
-            self?.refreshManager()
-        }
+        queue.async { [weak self] in self?.refreshManager() }
     }
 
     public var connectionState: NuPhyHIDConnectionState? {
@@ -269,73 +274,59 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
     }
 
     public func rebuildSession() {
-        queue.async { [weak self] in
-            self?.rebuildManagerSession()
-        }
+        queue.async { [weak self] in self?.rebuildManagerSession() }
     }
 
     public func describe() throws -> String {
         try queue.sync {
-            guard let selectedDevice else {
-                throw NuPhyHIDError.deviceNotConnected
-            }
-            let device = selectedDevice.device
-            let name = productName(of: device)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                ?? "compatible keyboard"
-            let transport = transport(of: device) ?? "unknown"
-            let maxOutput = maxOutputReportSize(of: device)
-            let reportDescription: String
-            switch selectedDevice.profile {
-            case .halo75V2USB:
-                reportDescription = "Raw HID output, report ID 0"
-            case .aulaF99ProBluetooth:
-                reportDescription = "AULA real-time RGB output, report ID 0x13"
-            default:
-                reportDescription = "Keyboard LED output, report ID 1"
+            guard let selectedDevice else { throw NuPhyHIDError.deviceNotConnected }
+            let props = selectedDevice.properties
+            let name = props.productName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "compatible keyboard"
+            let reportDescription = switch selectedDevice.profile {
+            case .halo75V2USB: "Raw HID output, report ID 0"
+            case .aulaF99ProBluetooth: "AULA real-time RGB output, report ID 0x13"
+            case .halo75V2Bluetooth, .air60V2Bluetooth: "Keyboard LED output, report ID 1"
             }
             return [
                 "Device: \(name)",
-                "Transport: \(transport)",
+                "Transport: \(props.transport ?? "unknown")",
                 "Protocol: \(reportDescription)",
-                "Max output report size: \(maxOutput.map(String.init) ?? "unknown") bytes",
+                "Max output report size: \(props.maxOutputReportSize.map(String.init) ?? "unknown") bytes",
             ].joined(separator: "\n")
         }
     }
 
     @discardableResult
-    public func send(_ command: AgentLightCommand,
-                     expectedConnection: HIDConnectionIdentity? = nil) throws -> HIDConnectionIdentity {
-        try AgentLightTransmissionLock().withLock {
+    public func send(
+        _ command: AgentLightCommand,
+        expectedConnection: HIDConnectionIdentity? = nil
+    ) throws -> HIDConnectionIdentity {
+        try transmissionLock.withLock {
             try queue.sync {
                 guard checkAccess() == .granted else {
                     refreshManager()
                     throw NuPhyHIDError.permissionDenied
                 }
-                guard let selectedDevice else {
-                    throw NuPhyHIDError.deviceNotConnected
-                }
+                guard let selectedDevice else { throw NuPhyHIDError.deviceNotConnected }
                 if let expectedConnection, expectedConnection != selectedDevice.identity {
                     throw NuPhyHIDError.connectionChanged
                 }
-                let currentDevice = selectedDevice.device
-
                 do {
                     switch selectedDevice.profile {
                     case .halo75V2USB:
-                        try setRawOutputReport(
-                            Halo75V2RawHIDProtocol.encode(command),
-                            on: currentDevice
-                        )
+                        try selectedDevice.device.send(Halo75V2RawHIDProtocol.encode(command), reportID: 0)
                     case .halo75V2Bluetooth, .air60V2Bluetooth:
-                        let capsLockOn = CGEventSource.flagsState(.combinedSessionState)
-                            .contains(.maskAlphaShift)
+                        let capsLockOn = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlphaShift)
                         let mask = DirectStatusEncoder.encode(command, capsLockOn: capsLockOn)
-                        try setKeyboardLEDOutputReport(mask, on: currentDevice)
+                        if lastBLEMask?.connection == selectedDevice.identity, lastBLEMask?.mask == mask {
+                            return selectedDevice.identity
+                        }
+                        try selectedDevice.device.send([1, mask], reportID: 1)
+                        lastBLEMask = (selectedDevice.identity, mask)
                     case .aulaF99ProBluetooth:
-                        try setOutputReport(
+                        try selectedDevice.device.send(
                             AULAF99ProRealtimeProtocol.encode(command),
-                            reportID: AULAF99ProRealtimeProtocol.reportID,
-                            on: currentDevice
+                            reportID: AULAF99ProRealtimeProtocol.reportID
                         )
                     }
                     reconnectBackoff.reset()
@@ -348,7 +339,7 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
                         if selectedDevice.profile == .aulaF99ProBluetooth {
                             lastAULASuccess = (selectedDevice.identity, command, timestamp)
                         }
-                        diagnostics.record("hid.write.accepted", fields: [
+                        diagnostics.recordAsync("hid.write.accepted", fields: [
                             "connection": selectedDevice.identity.selectionID.uuidString,
                             "profile": String(describing: selectedDevice.profile),
                             "command": String(describing: command),
@@ -356,10 +347,13 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
                     }
                     return selectedDevice.identity
                 } catch let error as NuPhyHIDError {
-                    diagnostics.record("hid.write.failed", fields: ["error": error.description,
-                        "connection": selectedDevice.identity.selectionID.uuidString])
+                    lastBLEMask = nil
+                    diagnostics.recordAsync("hid.write.failed", fields: [
+                        "error": error.description,
+                        "connection": selectedDevice.identity.selectionID.uuidString,
+                    ])
                     if selectedDevice.profile != .aulaF99ProBluetooth || error != .reportFailed(kIOReturnNotPermitted) {
-                        recoverFromReportFailure(error, productName: productName(of: currentDevice))
+                        recoverFromReportFailure(error, productName: selectedDevice.trimmedName, profile: selectedDevice.profile)
                     }
                     throw error
                 }
@@ -397,7 +391,7 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
 
     private func refreshManager() {
         guard checkAccess() == .granted else {
-            recoveryProductName = nil
+            recoveryDevice = nil
             selectedDevice = nil
             reconnectBackoff.reset()
             pendingRestartDelay = nil
@@ -431,16 +425,15 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
         restartWorkItem = nil
         reconnectBackoff.reset()
 
-        let connectedProductName = selectedDevice.flatMap { productName(of: $0.device) }
+        let previous = selectedDevice.map { ($0.trimmedName, $0.profile) } ?? recoveryDevice
         selectedDevice = nil
-        if let productName = connectedProductName ?? recoveryProductName {
-            recoveryProductName = productName
-            publish(.connected(productName: productName, delivery: .rebuilding))
+        if let previous {
+            recoveryDevice = previous
+            publish(.connected(productName: previous.0, profile: previous.1, delivery: .rebuilding))
         }
 
         if cancellingSessionID != nil {
             pendingRestartDelay = 0
-            return
         } else if manager != nil {
             pendingRestartDelay = 0
             cancelManager()
@@ -456,20 +449,50 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
         if let selectedDevice, !devices.contains(where: { $0.identifier == selectedDevice.device.identifier }) {
             self.selectedDevice = nil
         }
-        guard let device = devices
-                .filter(isCompatible)
-                .min(by: { profile(of: $0).rawValue < profile(of: $1).rawValue }) else {
+        var best: (device: any HIDDeviceHandle, properties: HIDDeviceProperties, profile: NuPhyHIDDeviceProfile)?
+        for device in devices {
+            let props = device.properties
+            guard let matched = Self.profile(for: props) else { continue }
+            if best == nil || matched.rawValue < best!.profile.rawValue {
+                best = (device, props, matched)
+            }
+        }
+        guard let best else {
             selectedDevice = nil
-            recoveryProductName = nil
+            recoveryDevice = nil
             publish(.disconnected)
             return
         }
-        handleMatchedDevice(device, sessionID: sessionID)
+        applyMatchedDevice(
+            best.device,
+            properties: best.properties,
+            profile: best.profile,
+            sessionID: sessionID,
+            verifySelectedPresent: false
+        )
     }
 
     private func handleMatchedDevice(_ device: any HIDDeviceHandle, sessionID: UUID) {
-        guard activeSessionID == sessionID, let matchedProfile = optionalProfile(of: device) else { return }
-        if let selectedDevice, let manager,
+        guard activeSessionID == sessionID else { return }
+        let props = device.properties
+        guard let matchedProfile = Self.profile(for: props) else { return }
+        applyMatchedDevice(
+            device,
+            properties: props,
+            profile: matchedProfile,
+            sessionID: sessionID,
+            verifySelectedPresent: true
+        )
+    }
+
+    private func applyMatchedDevice(
+        _ device: any HIDDeviceHandle,
+        properties: HIDDeviceProperties,
+        profile matchedProfile: NuPhyHIDDeviceProfile,
+        sessionID: UUID,
+        verifySelectedPresent: Bool
+    ) {
+        if verifySelectedPresent, let selectedDevice, let manager,
            !manager.devices.contains(where: { $0.identifier == selectedDevice.device.identifier }) {
             self.selectedDevice = nil
         }
@@ -478,18 +501,14 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
             if selectedDevice.profile.rawValue <= matchedProfile.rawValue { return }
         }
 
-        let wasRecovering = recoveryProductName != nil
+        let wasRecovering = recoveryDevice != nil
         let identity = HIDConnectionIdentity(sessionID: sessionID, deviceID: device.identifier)
-        selectedDevice = SelectedDevice(device: device, profile: matchedProfile, identity: identity)
-        recoveryProductName = nil
-        if !wasRecovering {
-            reconnectBackoff.reset()
-        }
-        publish(.connected(
-            productName: productName(of: device)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                ?? "兼容键盘",
-            delivery: .ready(identity)
-        ))
+        let selection = SelectedDevice(device: device, properties: properties, profile: matchedProfile, identity: identity)
+        selectedDevice = selection
+        lastBLEMask = nil
+        recoveryDevice = nil
+        if !wasRecovering { reconnectBackoff.reset() }
+        publish(.connected(productName: selection.trimmedName, profile: matchedProfile, delivery: .ready(identity)))
     }
 
     private func handleRemovedDevice(_ device: any HIDDeviceHandle, sessionID: UUID) {
@@ -497,7 +516,7 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
               let selectedDevice,
               selectedDevice.device.identifier == device.identifier else { return }
         self.selectedDevice = nil
-        recoveryProductName = nil
+        recoveryDevice = nil
         reconnectBackoff.reset()
         if let manager {
             selectConnectedDevice(from: manager, sessionID: sessionID)
@@ -506,14 +525,10 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
         publish(.disconnected)
     }
 
-    private func recoverFromReportFailure(_ error: NuPhyHIDError, productName: String?) {
-        let productName = productName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "兼容键盘"
-        recoveryProductName = productName
+    private func recoverFromReportFailure(_ error: NuPhyHIDError, productName: String, profile: NuPhyHIDDeviceProfile) {
+        recoveryDevice = (productName, profile)
         selectedDevice = nil
-        publish(.connected(
-            productName: productName,
-            delivery: .recovering(error)
-        ))
+        publish(.connected(productName: productName, profile: profile, delivery: .recovering(error)))
         pendingRestartDelay = reconnectBackoff.nextDelay()
         cancelManager()
     }
@@ -559,55 +574,7 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
     private func publish(_ state: NuPhyHIDConnectionState) {
         guard state != currentState else { return }
         currentState = state
-        diagnostics.record("hid.connection", fields: ["state": String(describing: state)])
+        diagnostics.recordAsync("hid.connection", fields: ["state": String(describing: state)])
         stateContinuation.yield(state)
-    }
-
-    private func isCompatible(_ device: any HIDDeviceHandle) -> Bool {
-        optionalProfile(of: device) != nil
-    }
-
-    private func profile(of device: any HIDDeviceHandle) -> NuPhyHIDDeviceProfile {
-        optionalProfile(of: device)!
-    }
-
-    private func optionalProfile(of device: any HIDDeviceHandle) -> NuPhyHIDDeviceProfile? {
-        Self.profile(
-            productName: productName(of: device),
-            transport: transport(of: device),
-            maxOutputReportSize: maxOutputReportSize(of: device),
-            usagePage: device.properties.usagePage,
-            usage: device.properties.usage,
-            vendorID: device.properties.vendorID,
-            productID: device.properties.productID
-        )
-    }
-
-    private func productName(of device: any HIDDeviceHandle) -> String? {
-        device.properties.productName
-    }
-
-    private func transport(of device: any HIDDeviceHandle) -> String? {
-        device.properties.transport
-    }
-
-    private func maxOutputReportSize(of device: any HIDDeviceHandle) -> Int? {
-        device.properties.maxOutputReportSize
-    }
-
-    private func setKeyboardLEDOutputReport(_ mask: UInt8, on device: any HIDDeviceHandle) throws {
-        try device.send([1, mask], reportID: 1)
-    }
-
-    private func setRawOutputReport(_ report: [UInt8], on device: any HIDDeviceHandle) throws {
-        try setOutputReport(report, reportID: 0, on: device)
-    }
-
-    private func setOutputReport(
-        _ report: [UInt8],
-        reportID: CFIndex,
-        on device: any HIDDeviceHandle
-    ) throws {
-        try device.send(report, reportID: reportID)
     }
 }

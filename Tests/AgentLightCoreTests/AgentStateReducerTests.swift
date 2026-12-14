@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import AgentLightCore
 
@@ -86,4 +87,19 @@ func emptyPresentationHasNoExpiration() {
 
     #expect(presentation.command == .idle)
     #expect(presentation.nextExpiration == nil)
+}
+
+@Test("legacy state-v2.json encoding remains compatible for all seven statuses")
+func legacyStateJSONCompatibility() throws {
+    let statuses = ["idle", "working", "toolRunning", "outputting", "waiting", "complete", "error"]
+    var pairs: [String] = []
+    for (idx, name) in statuses.enumerated() {
+        pairs.append(#"{"provider":"codex","sessionID":"s\#(idx)"},{"status":{"\#(name)":{}},"updatedAt":\#(100 + idx)}"#)
+    }
+    let json = #"{"sessions":[\#(pairs.joined(separator: ","))]}"#
+    let decoded = try JSONDecoder().decode(AgentState.self, from: Data(json.utf8))
+    #expect(decoded.sessions.count == 7)
+    let reencoded = try JSONEncoder().encode(decoded)
+    let roundTrip = try JSONDecoder().decode(AgentState.self, from: reencoded)
+    #expect(roundTrip == decoded)
 }

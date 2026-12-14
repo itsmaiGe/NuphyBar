@@ -10,17 +10,24 @@ func localizedHIDError() {
             == "需要允许 NuphyBar 访问键盘 HID 接口")
 }
 
-@Test("the HID manager broadly enumerates Halo75 V2 interfaces before strict filtering")
+@Test("the HID manager scopes Bluetooth matching to supported vendors and Halo75 USB")
 func scopedDeviceMatching() {
     let matching = NuPhyHIDTransport.deviceMatchingProperties
-    #expect(matching.count == 2)
+    #expect(matching.count == 3)
 
-    let bluetooth = matching[0]
-    #expect(bluetooth[kIOHIDTransportKey as String] as? String == "Bluetooth Low Energy")
-    #expect(bluetooth[kIOHIDDeviceUsagePageKey as String] as? Int == 1)
-    #expect(bluetooth[kIOHIDDeviceUsageKey as String] as? Int == 6)
+    let nuphyBLE = matching[0]
+    #expect(nuphyBLE[kIOHIDTransportKey as String] as? String == "Bluetooth Low Energy")
+    #expect(nuphyBLE[kIOHIDDeviceUsagePageKey as String] as? Int == 1)
+    #expect(nuphyBLE[kIOHIDDeviceUsageKey as String] as? Int == 6)
+    #expect(nuphyBLE[kIOHIDVendorIDKey as String] as? Int == 0x19F5)
 
-    let rawHID = matching[1]
+    let aulaBLE = matching[1]
+    #expect(aulaBLE[kIOHIDTransportKey as String] as? String == "Bluetooth Low Energy")
+    #expect(aulaBLE[kIOHIDDeviceUsagePageKey as String] as? Int == 1)
+    #expect(aulaBLE[kIOHIDDeviceUsageKey as String] as? Int == 6)
+    #expect(aulaBLE[kIOHIDVendorIDKey as String] as? Int == 0x3554)
+
+    let rawHID = matching[2]
     #expect(rawHID[kIOHIDVendorIDKey as String] as? Int == 0x19F5)
     #expect(rawHID[kIOHIDProductIDKey as String] as? Int == 0x32F5)
     #expect(rawHID.count == 2)
@@ -163,14 +170,16 @@ func boundedReconnectBackoff() {
 func recoveryKeepsKeyboardPresence() {
     let state = NuPhyHIDConnectionState.connected(
         productName: "NuPhy Air60 V2-1",
+        profile: .air60V2Bluetooth,
         delivery: .recovering(.reportFailed(kIOReturnNotPermitted))
     )
 
-    guard case .connected(let productName, .recovering(let error)) = state else {
+    guard case .connected(let productName, let profile, .recovering(let error)) = state else {
         Issue.record("expected a connected keyboard with a recovering report channel")
         return
     }
     #expect(productName == "NuPhy Air60 V2-1")
+    #expect(profile == .air60V2Bluetooth)
     #expect(error == .reportFailed(kIOReturnNotPermitted))
 }
 
@@ -178,12 +187,14 @@ func recoveryKeepsKeyboardPresence() {
 func rebuildingKeepsKeyboardPresence() {
     let state = NuPhyHIDConnectionState.connected(
         productName: "NuPhy Air60 V2-1",
+        profile: .air60V2Bluetooth,
         delivery: .rebuilding
     )
 
-    guard case .connected(let productName, .rebuilding) = state else {
+    guard case .connected(let productName, let profile, .rebuilding) = state else {
         Issue.record("expected a connected keyboard with a rebuilding report channel")
         return
     }
     #expect(productName == "NuPhy Air60 V2-1")
+    #expect(profile == .air60V2Bluetooth)
 }

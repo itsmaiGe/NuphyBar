@@ -24,6 +24,7 @@ func codexHookMapping() throws {
     #expect(try HookEventMapper.map(provider: .codex, eventName: "PermissionRequest", payload: payload)?.status == .waiting)
     #expect(try HookEventMapper.map(provider: .codex, eventName: "PostToolUse", payload: payload)?.status == .working)
     #expect(try HookEventMapper.map(provider: .codex, eventName: "Stop", payload: payload)?.status == .complete)
+    #expect(try HookEventMapper.map(provider: .codex, eventName: "Interrupt", payload: payload)?.status == .complete)
     #expect(try HookEventMapper.map(provider: .codex, eventName: "SessionEnd", payload: payload)?.status == .idle)
     #expect(HookEventMapper.response(provider: .codex, eventName: "Stop") == Data("{}".utf8))
 }
@@ -45,7 +46,15 @@ func claudeHookMapping() throws {
     #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Notification", payload: needsInput)?.status == .waiting)
     #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Notification", payload: authSuccess) == nil)
     #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "PostToolUse", payload: payload)?.status == .working)
+    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Stop", payload: payload)?.status == .complete)
+    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Interrupt", payload: payload)?.status == .complete)
+    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "StopFailure", payload: payload)?.status == .error)
     #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "SessionEnd", payload: payload)?.status == .idle)
+
+    let subagentPayload = Data(#"{"session_id":"claude-1","agent_id":"sub-1"}"#.utf8)
+    let subagentNotif = Data(#"{"session_id":"claude-1","agent_id":"sub-1","notification_type":"agent_needs_input"}"#.utf8)
+    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Stop", payload: subagentPayload) == nil)
+    #expect(try HookEventMapper.map(provider: .claudeCode, eventName: "Notification", payload: subagentNotif) == nil)
 }
 
 @Test("Antigravity camel-case hooks preserve active work and completion")

@@ -33,6 +33,7 @@ public enum HookEventMapper {
                   let sessionID = input.resolvedSessionID, !sessionID.isEmpty else {
                 throw HookEventError.invalidPayload
             }
+            guard provider != .claudeCode || !input.isSubagent else { return nil }
             guard input.resolvedNotificationType == "agent_needs_input"
                     || input.resolvedNotificationType == "elicitation_dialog" else { return nil }
             return AgentEvent(provider: provider, sessionID: sessionID, status: .waiting)
@@ -43,6 +44,7 @@ public enum HookEventMapper {
               let sessionID = input.resolvedSessionID, !sessionID.isEmpty else {
             throw HookEventError.invalidPayload
         }
+        guard provider != .claudeCode || !input.isSubagent else { return nil }
         return AgentEvent(provider: provider, sessionID: sessionID, status: status,
             turnID: provider == .codex ? input.turnID : nil)
     }
@@ -67,7 +69,7 @@ public enum HookEventMapper {
             return .toolRunning
         case (.codex, "PermissionRequest"):
             return .waiting
-        case (.codex, "Stop"):
+        case (.codex, "Stop"), (.codex, "Interrupt"):
             return .complete
         case (.codex, "SessionEnd"):
             return .idle
@@ -75,8 +77,10 @@ public enum HookEventMapper {
             return .working
         case (.claudeCode, "PermissionRequest"):
             return .waiting
-        case (.claudeCode, "Stop"):
+        case (.claudeCode, "Stop"), (.claudeCode, "Interrupt"):
             return .complete
+        case (.claudeCode, "StopFailure"):
+            return .error
         case (.claudeCode, "SessionEnd"):
             return .idle
         case (.grokBuild, "UserPromptSubmit"), (.grokBuild, "PreToolUse"), (.grokBuild, "PostToolUse"):
@@ -103,8 +107,10 @@ private struct HookInput: Decodable {
     let fullyIdle: Bool?
     let terminationReason: String?
     let error: String?
+    let agentID: String?
 
     var resolvedSessionID: String? { sessionID ?? camelCaseSessionID ?? conversationID }
+    var isSubagent: Bool { agentID?.isEmpty == false }
     var resolvedNotificationType: String? { notificationType ?? camelCaseNotificationType }
     var hasError: Bool {
         terminationReason == "error" || !(error ?? "").isEmpty
@@ -120,5 +126,6 @@ private struct HookInput: Decodable {
         case fullyIdle
         case terminationReason
         case error
+        case agentID = "agent_id"
     }
 }

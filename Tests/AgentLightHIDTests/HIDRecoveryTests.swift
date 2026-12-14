@@ -77,16 +77,25 @@ private final class FakeManager: HIDManagerSession, @unchecked Sendable {
 
 private final class HIDRig: @unchecked Sendable {
     let device: FakeDevice
+    let lockDirectory: URL
     private let lock = NSLock()
     private var sessions: [FakeManager] = []
     private var watchdogs: [(DispatchQueue, DispatchWorkItem)] = []
 
-    init(device: FakeDevice = FakeDevice()) { self.device = device }
+    init(device: FakeDevice = FakeDevice()) {
+        self.device = device
+        self.lockDirectory = FileManager.default.temporaryDirectory.appending(path: "hid-test-\(UUID().uuidString)")
+    }
+
+    deinit { try? FileManager.default.removeItem(at: lockDirectory) }
 
     var managers: [FakeManager] { lock.withLock { sessions } }
+    var transmissionLock: AgentLightTransmissionLock {
+        AgentLightTransmissionLock(url: lockDirectory.appending(path: "transmission.lock"))
+    }
 
     func makeTransport() -> NuPhyHIDTransport {
-        NuPhyHIDTransport(checkAccess: { .granted }, makeManager: { queue, callbacks in
+        NuPhyHIDTransport(checkAccess: { .granted }, transmissionLock: transmissionLock, makeManager: { queue, callbacks in
             let manager = FakeManager(queue: queue, callbacks: callbacks, device: self.device)
             self.lock.withLock { self.sessions.append(manager) }
             return manager
@@ -142,7 +151,7 @@ func rebuildSameDeviceThenSend() throws {
     transport.rebuildSession()
     rig.drain(transport)
     #expect(rig.managers.count == 2)
-    guard case .connected(_, .ready) = transport.connectionState else {
+    guard case .connected(_, .halo75V2Bluetooth, .ready) = transport.connectionState else {
         Issue.record("the rebuilt connection never became ready")
         return
     }
@@ -301,7 +310,7 @@ func replacementMatchAfterMissedRemoval() throws {
 @Test("starting with no keyboard automatically recovers when a keyboard appears")
 func bootWithoutKeyboard() throws {
     let rig = HIDRig()
-    let transport = NuPhyHIDTransport(checkAccess: { .granted }, makeManager: { queue, callbacks in
+    let transport = NuPhyHIDTransport(checkAccess: { .granted }, transmissionLock: rig.transmissionLock, makeManager: { queue, callbacks in
         let manager = FakeManager(queue: queue, callbacks: callbacks, device: rig.device)
         manager.devices = []
         queue.async {
@@ -326,4 +335,21 @@ func repeatedRebuilds() throws {
     }
     #expect(rig.device.reports.count == 20)
     #expect(rig.managers.count == 21)
+}
+
+@Test("Bluetooth deduplicates commands that encode to the same LED mask")
+func bluetoothDeduplicatesIdenticalEncodedFrames() throws {
+    let rig = HIDRig(device: FakeDevice(profile: .halo75V2Bluetooth))
+    let transport = rig.makeTransport()
+    try transport.send(.working)
+    try transport.send(.toolRunning)
+    try transport.send(.outputting)
+    #expect(rig.device.reports.count == 1)
+
+    try transport.send(.waiting)
+    try transport.send(.error)
+    #expect(rig.device.reports.count == 2)
+
+    try transport.send(.idle)
+    #expect(rig.device.reports.count == 3)
 }

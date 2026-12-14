@@ -12,10 +12,10 @@ APP_BUNDLE="$STAGE_DIR/$APP_NAME.app"
 INSTALL_DIR="$HOME/Applications"
 INSTALL_APP="$INSTALL_DIR/$APP_NAME.app"
 
+"$ROOT_DIR/script/build_app.sh" "$APP_BUNDLE" >/dev/null
+
 pkill -x "$APP_NAME" >/dev/null 2>&1 || true
 pkill -x "AgentLight" >/dev/null 2>&1 || true
-
-"$ROOT_DIR/script/build_app.sh" "$APP_BUNDLE" >/dev/null
 
 mkdir -p "$INSTALL_DIR"
 INSTALL_STAGE_DIR="$(mktemp -d "$INSTALL_DIR/.NuphyBar-install.XXXXXX")"
@@ -51,7 +51,6 @@ LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchS
 LEGACY_APPS=(
   "$HOME/Applications/AgentLight.app"
   "/Applications/AgentLight.app"
-  "/Applications/NuphyBar.app"
 )
 for legacy_app in "${LEGACY_APPS[@]}"; do
   if [ -d "$legacy_app" ]; then

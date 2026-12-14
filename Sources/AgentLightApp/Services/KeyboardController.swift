@@ -6,6 +6,11 @@ protocol KeyboardControlling: Sendable {
     func refresh() async
     func rebuildSession() async
     func send(_ command: AgentLightCommand, connection: HIDConnectionIdentity) async throws
+    nonisolated func sendIdleBestEffort()
+}
+
+extension KeyboardControlling {
+    nonisolated func sendIdleBestEffort() {}
 }
 
 actor KeyboardController: KeyboardControlling {
@@ -25,5 +30,9 @@ actor KeyboardController: KeyboardControlling {
 
     func send(_ command: AgentLightCommand, connection: HIDConnectionIdentity) throws {
         try transport.send(command, expectedConnection: connection)
+    }
+
+    nonisolated func sendIdleBestEffort() {
+        _ = try? transport.send(.idle)
     }
 }

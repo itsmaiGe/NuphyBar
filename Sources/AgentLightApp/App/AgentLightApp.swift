@@ -31,6 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        model.prepareForTermination()
+    }
+
     @objc private func languageDidChange(_ notification: Notification) {
         refreshApplicationMenu()
     }

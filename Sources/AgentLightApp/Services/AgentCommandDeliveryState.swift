@@ -63,9 +63,9 @@ struct AgentCommandDeliveryState {
             acceptedAt = nil
             return true
         }
-        guard target == attempt.target else { return false }
+        // Cache the successful write on this connection even if the target changed in flight.
         accepted = attempt
         acceptedAt = now
-        return true
+        return target == attempt.target
     }
 }

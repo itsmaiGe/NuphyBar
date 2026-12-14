@@ -8,10 +8,53 @@ import OSLog
 private let hidLogger = Logger(subsystem: "com.maige.NuphyBar", category: "HID")
 private let agentStateLogger = Logger(subsystem: "com.maige.NuphyBar", category: "AgentState")
 
+private actor StateFileReader {
+    private let stateFile: AgentStateFile
+    private let diagnostics: RecoveryDiagnostics
+    private var lastStamp: AgentStateFileStamp?
+    private var lastState = AgentState()
+
+    init(stateFile: AgentStateFile, diagnostics: RecoveryDiagnostics) {
+        self.stateFile = stateFile
+        self.diagnostics = diagnostics
+    }
+
+    func read(force: Bool, reconcileOwners: Bool) throws -> AgentState? {
+        if let snapshot = try stateFile.loadSnapshot(ifChangedFrom: force ? nil : lastStamp) {
+            lastStamp = snapshot.stamp
+            lastState = snapshot.state
+            if reconcileOwners {
+                reconcileOwnersBestEffort()
+            }
+            return lastState
+        }
+        if reconcileOwners, reconcileOwnersBestEffort() {
+            return lastState
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func reconcileOwnersBestEffort() -> Bool {
+        do {
+            guard let reconciled = try stateFile.reconcileExitedOwners(in: lastState) else { return false }
+            lastStamp = reconciled.stamp
+            lastState = reconciled.state
+            return true
+        } catch {
+            diagnostics.recordAsync("state.owner.reconcile_failed", fields: [
+                "error": String(describing: type(of: error)),
+            ])
+            return false
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AppModel {
     var keyboardModel: String?
+    var keyboardProfile: NuPhyHIDDeviceProfile?
     var isConnected = false
     var keyboardError: String?
     var agentStateError: String?
@@ -23,7 +66,7 @@ final class AppModel {
     var integrationNoticeProvider: AgentProvider?
 
     private let keyboard: any KeyboardControlling
-    private let stateFile: AgentStateFile
+    private let stateReader: StateFileReader
     private let checkAccess: @Sendable () -> NuPhyHIDAccessState
     private let now: @Sendable () -> Int64
     private let uptime: @Sendable () -> TimeInterval
@@ -31,31 +74,36 @@ final class AppModel {
     private let integrations: IntegrationController
     @ObservationIgnored private(set) var deliveryState = AgentCommandDeliveryState()
     @ObservationIgnored private var agentStateObservation: AgentStateChangeObservation?
-    @ObservationIgnored private var lastAgentState: AgentState?
+    @ObservationIgnored private var cachedState = AgentState()
+    @ObservationIgnored private var hasLoadedState = false
     @ObservationIgnored private var stateRevision: UInt64 = 0
+    @ObservationIgnored private var scheduledExpiration: Int64?
+    @ObservationIgnored private var isReloadingState = false
+    @ObservationIgnored private var isExportingDiagnostics = false
+    @ObservationIgnored private var pendingReload = (queued: false, forceRead: false, forceDelivery: false, reconcileOwners: false)
+    @ObservationIgnored private var stateReloadTask: Task<Void, Never>?
     @ObservationIgnored private var agentExpirationTask: Task<Void, Never>?
     @ObservationIgnored private var agentFallbackTask: Task<Void, Never>?
     @ObservationIgnored private var aulaRealtimeRGBKeepaliveTask: Task<Void, Never>?
     @ObservationIgnored private var keyboardConnectionTask: Task<Void, Never>?
     @ObservationIgnored private var integrationNoticeTask: Task<Void, Never>?
-    @ObservationIgnored private var systemLifecycleMonitor: SystemLifecycleMonitor?
-    @ObservationIgnored private var aulaPowerMonitor: AULAPowerMonitor?
+    @ObservationIgnored private var lifecycleMonitor: SystemLifecycleMonitor?
     private var aulaDelivery: AULADeliveryController?
     var aulaNotice: String? { isAULA ? aulaDelivery?.notice : nil }
-    private var isAULA: Bool {
-        keyboardModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .caseInsensitiveCompare("AULA-F99Pro 5.0") == .orderedSame
-    }
+    private var isAULA: Bool { keyboardProfile == .aulaF99ProBluetooth }
+    private var isHaloUSB: Bool { keyboardProfile == .halo75V2USB }
 
-    init(keyboard: any KeyboardControlling = KeyboardController(),
-         stateFile: AgentStateFile = AgentStateFile(),
-         checkAccess: @escaping @Sendable () -> NuPhyHIDAccessState = { NuPhyHIDTransport.accessState },
-         now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
-         uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         diagnostics: RecoveryDiagnostics = .shared,
-         startMonitoring: Bool = true) {
+    init(
+        keyboard: any KeyboardControlling = KeyboardController(),
+        stateFile: AgentStateFile = AgentStateFile(),
+        checkAccess: @escaping @Sendable () -> NuPhyHIDAccessState = { NuPhyHIDTransport.accessState },
+        now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
+        uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        diagnostics: RecoveryDiagnostics = .shared,
+        startMonitoring: Bool = true
+    ) {
         self.keyboard = keyboard
-        self.stateFile = stateFile
+        self.stateReader = StateFileReader(stateFile: stateFile, diagnostics: diagnostics)
         self.checkAccess = checkAccess
         self.now = now
         self.uptime = uptime
@@ -65,27 +113,30 @@ final class AppModel {
             .path
         integrations = IntegrationController(helperPath: helperPath)
         aulaDelivery = AULADeliveryController(keyboard: keyboard, environment: { [weak self] in
-            self?.aulaPowerMonitor?.pauseReason()
+            self?.lifecycleMonitor?.pauseReason()
         }, diagnostics: diagnostics)
-        diagnostics.record("app.started", fields: [
+        diagnostics.recordAsync("app.started", fields: [
             "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development",
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development",
             "source": Bundle.main.object(forInfoDictionaryKey: "NuphyBarSourceRevision") as? String ?? "development",
         ])
         if startMonitoring {
-            aulaPowerMonitor = AULAPowerMonitor { [weak self] in
-                guard let self, self.isAULA else { return }
-                self.applyAgentStateIfChanged()
-            }
+            lifecycleMonitor = SystemLifecycleMonitor(
+                resumeHandler: { [weak self] in self?.rebuildHIDSessionAfterWake() },
+                powerChanged: { [weak self] in
+                    guard let self, self.isAULA else { return }
+                    self.evaluateDelivery()
+                }
+            )
             startKeyboardConnectionObserver()
             refreshConnection()
             refreshIntegrations()
             startAgentMonitor()
-            startSystemLifecycleMonitor()
         }
     }
 
     deinit {
+        stateReloadTask?.cancel()
         agentExpirationTask?.cancel()
         agentFallbackTask?.cancel()
         aulaRealtimeRGBKeepaliveTask?.cancel()
@@ -101,19 +152,16 @@ final class AppModel {
             deliveryState.connect(nil)
             aulaDelivery?.connect(nil)
             keyboardModel = nil
+            keyboardProfile = nil
             keyboardError = nil
             updateAULARealtimeRGBKeepalive()
         }
-
-        Task {
-            await keyboard.refresh()
-        }
+        Task { await keyboard.refresh() }
     }
 
     func requestHIDAccess() {
         _ = NuPhyHIDTransport.requestAccess()
         hidAccessState = NuPhyHIDTransport.accessState
-
         if hidAccessState == .granted {
             refreshConnection()
         } else {
@@ -129,22 +177,33 @@ final class AppModel {
     }
 
     func exportRecoveryDiagnostics() {
-        do {
-            let data = try diagnostics.export()
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = "NuphyBar-recovery-diagnostics.json"
-            guard panel.runModal() == .OK, let url = panel.url else { return }
-            try data.write(to: url, options: .atomic)
-            diagnosticsError = nil
-        } catch {
-            diagnosticsError = "诊断导出失败：\(error.localizedDescription)"
+        guard !isExportingDiagnostics else { return }
+        isExportingDiagnostics = true
+        Task {
+            defer { isExportingDiagnostics = false }
+            do {
+                let data = try await diagnostics.exportAsync()
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "NuphyBar-recovery-diagnostics.json"
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                try await Task.detached(priority: .utility) {
+                    try data.write(to: url, options: .atomic)
+                }.value
+                diagnosticsError = nil
+            } catch {
+                diagnosticsError = "诊断导出失败：\(error.localizedDescription)"
+            }
         }
     }
 
+    func prepareForTermination() {
+        guard hidAccessState == .granted, isConnected, isDeliveryReady else { return }
+        if isAULA, lifecycleMonitor?.pauseReason() != nil { return }
+        keyboard.sendIdleBestEffort()
+    }
+
     func refreshIntegrations() {
-        Task {
-            integrationStatuses = await integrations.statuses()
-        }
+        Task { integrationStatuses = await integrations.statuses() }
     }
 
     func toggleIntegration(_ provider: AgentProvider) {
@@ -165,7 +224,7 @@ final class AppModel {
         do {
             agentStateObservation = try AgentStateChangeNotification.observe { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.handleAgentStateChange()
+                    self?.scheduleStateReload(forceRead: false, reconcileOwners: false)
                 }
             }
         } catch {
@@ -173,22 +232,13 @@ final class AppModel {
                 "Could not register Agent state notifications: \(String(describing: error), privacy: .public)"
             )
         }
-        startAgentFallbackMonitor()
-        applyAgentStateIfChanged()
-    }
-
-    private func startAgentFallbackMonitor() {
         agentFallbackTask = Task { [weak self] in
             while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .seconds(5))
-                } catch {
-                    return
-                }
-                guard let self else { return }
-                handleAgentStateChange()
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                self?.scheduleStateReload(forceRead: false, reconcileOwners: true)
             }
         }
+        scheduleStateReload(forceRead: true, reconcileOwners: true)
     }
 
     private func startKeyboardConnectionObserver() {
@@ -201,39 +251,24 @@ final class AppModel {
         }
     }
 
-    private func startSystemLifecycleMonitor() {
-        systemLifecycleMonitor = SystemLifecycleMonitor(
-            resumeHandler: { [weak self] in
-                self?.rebuildHIDSessionAfterWake()
-            }
-        )
-    }
-
     private func rebuildHIDSessionAfterWake() {
         if isAULA {
-            applyAgentStateIfChanged()
+            scheduleStateReload(forceRead: true, reconcileOwners: true)
             return
         }
         isDeliveryReady = false
         deliveryState.connect(nil)
         hidLogger.info("Mac woke from sleep; rebuilding the keyboard HID session")
-        Task {
-            await keyboard.rebuildSession()
-        }
+        Task { await keyboard.rebuildSession() }
     }
 
     func handleKeyboardConnection(_ state: NuPhyHIDConnectionState) {
         hidAccessState = checkAccess()
-        if case .connected(let name, .ready(let identity)) = state,
-           name.trimmingCharacters(in: .whitespacesAndNewlines)
-            .caseInsensitiveCompare("AULA-F99Pro 5.0") == .orderedSame {
-            aulaDelivery?.connect(identity)
-        } else {
-            aulaDelivery?.connect(nil)
-        }
-        if case .connected(_, .ready(let identity)) = state {
+        if case .connected(_, let profile, .ready(let identity)) = state {
+            aulaDelivery?.connect(profile == .aulaF99ProBluetooth ? identity : nil)
             deliveryState.connect(identity)
         } else {
+            aulaDelivery?.connect(nil)
             deliveryState.connect(nil)
         }
         switch state {
@@ -241,58 +276,99 @@ final class AppModel {
             isConnected = false
             isDeliveryReady = false
             keyboardModel = nil
+            keyboardProfile = nil
             keyboardError = NuPhyHIDError.deviceNotConnected.localizedDescription
-
-        case .connected(let productName, .recovering(let error)):
+        case .connected(let productName, let profile, .recovering(let error)):
             keyboardModel = productName
+            keyboardProfile = profile
             isConnected = true
             isDeliveryReady = false
             keyboardError = error.localizedDescription
-
-        case .connected(let productName, .rebuilding):
+        case .connected(let productName, let profile, .rebuilding):
             keyboardModel = productName
+            keyboardProfile = profile
             isConnected = true
             isDeliveryReady = false
             keyboardError = nil
-
-        case .connected(let productName, .ready):
+        case .connected(let productName, let profile, .ready):
             keyboardModel = productName
+            keyboardProfile = profile
             isConnected = true
             isDeliveryReady = true
             keyboardError = nil
             hidLogger.info("Keyboard HID session is ready")
-            applyAgentStateIfChanged()
-
+            scheduleStateReload(forceRead: true, reconcileOwners: true)
         case .unavailable(let error):
             isConnected = false
             isDeliveryReady = false
             keyboardModel = nil
+            keyboardProfile = nil
             keyboardError = error == .permissionDenied ? nil : error.localizedDescription
         }
         updateAULARealtimeRGBKeepalive()
     }
 
     func applyAgentStateIfChanged(force: Bool = false) {
-        var state: AgentState
-        do {
-            state = try stateFile.load()
-            agentStateError = nil
-        } catch {
-            if agentStateError != error.localizedDescription {
-                agentStateLogger.error("Cannot read Agent state: \(String(describing: error), privacy: .public)")
-            }
-            agentStateError = error.localizedDescription
+        scheduleStateReload(forceRead: false, forceDelivery: force, reconcileOwners: true)
+    }
+
+    private func scheduleStateReload(
+        forceRead: Bool,
+        forceDelivery: Bool = false,
+        reconcileOwners: Bool = false
+    ) {
+        if isReloadingState {
+            pendingReload.queued = true
+            pendingReload.forceRead = pendingReload.forceRead || forceRead
+            pendingReload.forceDelivery = pendingReload.forceDelivery || forceDelivery
+            pendingReload.reconcileOwners = pendingReload.reconcileOwners || reconcileOwners
             return
         }
-        if state != lastAgentState {
-            stateRevision &+= 1
-            lastAgentState = state
-            diagnostics.record("state.target.changed", fields: [
-                "revision": String(stateRevision),
-            ])
+        isReloadingState = true
+        stateReloadTask = Task { [weak self] in
+            guard let self else { return }
+            var shouldDrainPending = false
+            defer {
+                isReloadingState = false
+                if shouldDrainPending && pendingReload.queued {
+                    let next = pendingReload
+                    pendingReload = (false, false, false, false)
+                    scheduleStateReload(
+                        forceRead: next.forceRead,
+                        forceDelivery: next.forceDelivery,
+                        reconcileOwners: next.reconcileOwners
+                    )
+                }
+            }
+            do {
+                let updated = try await stateReader.read(force: forceRead, reconcileOwners: reconcileOwners)
+                guard !Task.isCancelled else { return }
+                agentStateError = nil
+                if let updated {
+                    if !hasLoadedState || updated != cachedState {
+                        hasLoadedState = true
+                        cachedState = updated
+                        stateRevision &+= 1
+                        diagnostics.recordAsync("state.target.changed", fields: [
+                            "revision": String(stateRevision),
+                        ])
+                    }
+                }
+                evaluateDelivery(force: forceDelivery)
+            } catch {
+                guard !Task.isCancelled else { return }
+                if agentStateError != error.localizedDescription {
+                    agentStateLogger.error("Cannot read Agent state: \(String(describing: error), privacy: .public)")
+                }
+                agentStateError = error.localizedDescription
+            }
+            shouldDrainPending = true
         }
+    }
+
+    private func evaluateDelivery(force: Bool = false) {
         let now = now()
-        let presentation = state.presentation(now: now)
+        let presentation = cachedState.presentation(now: now)
         scheduleAgentExpiration(presentation.nextExpiration, now: now)
 
         if isAULA {
@@ -301,16 +377,18 @@ final class AppModel {
             return
         }
         deliveryState.update(command: presentation.command, revision: stateRevision)
-        // USB firmware expires active states after 15 minutes. Renew its state
-        // every five minutes; Bluetooth remains change-driven.
-        let isHaloUSB = keyboardModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .caseInsensitiveCompare("NuPhy Halo75 V2 NuphyBar") == .orderedSame
+        // USB firmware expires active states after 15 minutes; renew every five minutes.
         guard hidAccessState == .granted, isConnected, isDeliveryReady,
-              let attempt = deliveryState.begin(force: force && presentation.command != .idle,
-                refreshInterval: isHaloUSB ? 5 * 60 : nil, now: uptime()) else { return }
-        diagnostics.record("delivery.requested", fields: ["revision": String(stateRevision),
+              let attempt = deliveryState.begin(
+                force: force && presentation.command != .idle,
+                refreshInterval: isHaloUSB ? 5 * 60 : nil,
+                now: uptime()
+              ) else { return }
+        diagnostics.recordAsync("delivery.requested", fields: [
+            "revision": String(stateRevision),
             "command": String(describing: attempt.target.command),
-            "connection": attempt.connection.selectionID.uuidString])
+            "connection": attempt.connection.selectionID.uuidString,
+        ])
         Task {
             do {
                 try await keyboard.send(attempt.target.command, connection: attempt.connection)
@@ -323,16 +401,14 @@ final class AppModel {
                 }
                 hidLogger.error("Keyboard state send failed: \(String(describing: error), privacy: .public)")
             }
-            applyAgentStateIfChanged()
+            evaluateDelivery()
         }
     }
 
-    private func handleAgentStateChange() {
-        applyAgentStateIfChanged()
-    }
-
     private func scheduleAgentExpiration(_ expiration: Int64?, now: Int64) {
+        guard expiration != scheduledExpiration else { return }
         agentExpirationTask?.cancel()
+        scheduledExpiration = expiration
         guard let expiration else {
             agentExpirationTask = nil
             return
@@ -340,46 +416,28 @@ final class AppModel {
 
         let delay = max(0, expiration - now)
         agentExpirationTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(delay))
-            } catch {
-                return
-            }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self else { return }
             agentExpirationTask = nil
-            applyAgentStateIfChanged()
+            scheduledExpiration = nil
+            scheduleStateReload(forceRead: true, reconcileOwners: false)
         }
     }
 
     private func updateAULARealtimeRGBKeepalive() {
         aulaRealtimeRGBKeepaliveTask?.cancel()
         aulaRealtimeRGBKeepaliveTask = nil
-
-        guard hidAccessState == .granted,
-              isConnected,
-              isDeliveryReady,
-              keyboardModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare("AULA-F99Pro 5.0") == .orderedSame else { return }
+        guard hidAccessState == .granted, isConnected, isDeliveryReady, isAULA else { return }
 
         aulaRealtimeRGBKeepaliveTask = Task { [weak self] in
             while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .seconds(1))
-                } catch {
-                    return
-                }
-                self?.refreshAULARealtimeRGB()
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, self.hidAccessState == .granted, self.isConnected,
+                      self.isDeliveryReady, self.isAULA else { return }
+                // Pure in-memory keepalive + secure-input check; zero disk I/O.
+                self.evaluateDelivery(force: true)
             }
         }
-    }
-
-    private func refreshAULARealtimeRGB() {
-        guard hidAccessState == .granted,
-              isConnected,
-              isDeliveryReady,
-              keyboardModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare("AULA-F99Pro 5.0") == .orderedSame else { return }
-        applyAgentStateIfChanged(force: true)
     }
 
     private func showIntegrationNotice(for provider: AgentProvider) {

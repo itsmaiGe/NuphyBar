@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class StatusItemController: NSObject {
+final class StatusItemController: NSObject, NSWindowDelegate {
     private static let settingsFrameName = NSWindow.FrameAutosaveName("NuphyBar.SettingsWindow.v9")
 
     private let model: AppModel
     private let statusItem: NSStatusItem
     private let contextMenu = NSMenu()
+    private let windowVisibility = SettingsWindowVisibility()
     private var settingsWindowController: NSWindowController?
 
     init(model: AppModel) {
@@ -88,8 +89,9 @@ final class StatusItemController: NSObject {
             window.isMovableByWindowBackground = false
             window.animationBehavior = .none
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.contentViewController = NSHostingController(
-                rootView: SettingsView(model: model)
+                rootView: SettingsView(model: model, windowVisibility: windowVisibility)
             )
             window.setContentSize(
                 NSSize(width: SettingsLayout.windowWidth, height: SettingsLayout.windowHeight)
@@ -111,7 +113,25 @@ final class StatusItemController: NSObject {
             }
             window.orderFrontRegardless()
             window.makeKey()
+            windowVisibility.isVisible = true
         }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        windowVisibility.isVisible = false
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        windowVisibility.isVisible = false
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        windowVisibility.isVisible = true
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        windowVisibility.isVisible = window.isVisible && window.occlusionState.contains(.visible)
     }
 
     private func center(_ window: NSWindow) {

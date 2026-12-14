@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 enum SettingsLayout {
@@ -39,13 +40,36 @@ enum SettingsSection: Hashable, CaseIterable {
     }
 }
 
+@MainActor
+@Observable
+final class SettingsWindowVisibility {
+    var isVisible = true
+}
+
+private struct SettingsWindowVisibilityKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var isSettingsWindowVisible: Bool {
+        get { self[SettingsWindowVisibilityKey.self] }
+        set { self[SettingsWindowVisibilityKey.self] = newValue }
+    }
+}
+
 struct SettingsView: View {
     @Bindable var model: AppModel
+    var windowVisibility: SettingsWindowVisibility
     @AppStorage(AppLanguage.storageKey) private var languageRawValue = AppLanguage.simplifiedChinese.rawValue
     @State private var selection: SettingsSection
 
-    init(model: AppModel, selection: SettingsSection = .agents) {
+    init(
+        model: AppModel,
+        selection: SettingsSection = .agents,
+        windowVisibility: SettingsWindowVisibility = SettingsWindowVisibility()
+    ) {
         self.model = model
+        self.windowVisibility = windowVisibility
         _selection = State(initialValue: selection)
     }
 
@@ -75,6 +99,7 @@ struct SettingsView: View {
         .background(NuphyBarTheme.background)
         .environment(\.appLanguage, language)
         .environment(\.locale, language.locale)
+        .environment(\.isSettingsWindowVisible, windowVisibility.isVisible)
         .onChange(of: languageRawValue) {
             NotificationCenter.default.post(name: .nuphyBarLanguageDidChange, object: nil)
         }

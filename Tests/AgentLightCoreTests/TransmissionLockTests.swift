@@ -1,7 +1,29 @@
+import Darwin
 import Dispatch
 import Foundation
 import Testing
 @testable import AgentLightCore
+
+@Test("spawned children cannot retain the transmission lock")
+func transmissionLockClosesOnExec() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appending(path: "transmission.lock")
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    child.arguments = ["10"]
+    defer {
+        if child.isRunning { child.terminate() }
+        child.waitUntilExit()
+    }
+    try AgentLightTransmissionLock(url: url).withLock {
+        try child.run()
+    }
+    let start = ContinuousClock.now
+    try AgentLightTransmissionLock(url: url).withLock {}
+    #expect(start.duration(to: .now) < .seconds(2))
+    #expect(child.isRunning)
+}
 
 @Test("separate senders cannot transmit at the same time")
 func transmissionLockSerializesSenders() throws {

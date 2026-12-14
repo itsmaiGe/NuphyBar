@@ -1,59 +1,8 @@
 import AgentLightCore
 import AgentLightHID
-@preconcurrency import AppKit
-import Carbon
+import Foundation
 import IOKit.hid
 import Observation
-
-enum AULAPauseReason: String {
-    case sleeping, secureInput, accessDenied
-
-    var message: String {
-        switch self {
-        case .sleeping: "AULA 灯光已暂停，屏幕唤醒后自动恢复"
-        case .secureInput: "系统安全输入已开启，AULA 灯光将在解除后自动恢复"
-        case .accessDenied: "系统暂不允许 AULA 灯光写入，30 秒后重试"
-        }
-    }
-}
-
-@MainActor
-final class AULAPowerMonitor {
-    private let center: NotificationCenter
-    private var observers: [NSObjectProtocol] = []
-    private var sleeping = false
-    private var screenSleeping: Bool
-
-    init(center: NotificationCenter = NSWorkspace.shared.notificationCenter,
-         screenSleeping: Bool = CGDisplayIsAsleep(CGMainDisplayID()) != 0,
-         changed: @escaping @MainActor () -> Void) {
-        self.center = center
-        self.screenSleeping = screenSleeping
-        for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
-                     NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    switch name {
-                    case NSWorkspace.willSleepNotification: self.sleeping = true
-                    case NSWorkspace.didWakeNotification: self.sleeping = false
-                    case NSWorkspace.screensDidSleepNotification: self.screenSleeping = true
-                    case NSWorkspace.screensDidWakeNotification: self.screenSleeping = false
-                    default: break
-                    }
-                    changed()
-                }
-            })
-        }
-    }
-
-    func pauseReason(secureInput: Bool = IsSecureEventInputEnabled()) -> AULAPauseReason? {
-        if sleeping || screenSleeping { return .sleeping }
-        return secureInput ? .secureInput : nil
-    }
-
-    deinit { for observer in observers { center.removeObserver(observer) } }
-}
 
 @MainActor
 @Observable
@@ -71,10 +20,12 @@ final class AULADeliveryController {
     private var retryAt: TimeInterval = 0
     private var lastPause: AULAPauseReason?
 
-    init(keyboard: any KeyboardControlling,
-         environment: @escaping @MainActor () -> AULAPauseReason?,
-         clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         diagnostics: RecoveryDiagnostics = .shared) {
+    init(
+        keyboard: any KeyboardControlling,
+        environment: @escaping @MainActor () -> AULAPauseReason?,
+        clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        diagnostics: RecoveryDiagnostics = .shared
+    ) {
         self.keyboard = keyboard
         self.environment = environment
         self.clock = clock
@@ -98,7 +49,7 @@ final class AULADeliveryController {
             accepted = nil
             retryAt = 0
             lastPause = pause
-            diagnostics.record("aula.pause.changed", fields: ["reason": pause?.rawValue ?? "resumed"])
+            diagnostics.recordAsync("aula.pause.changed", fields: ["reason": pause?.rawValue ?? "resumed"])
         }
         if let pause { notice = pause.message; return }
         guard clock() >= retryAt else { return }
@@ -116,14 +67,15 @@ final class AULADeliveryController {
             do {
                 try await keyboard.send(target, connection: connection)
                 inFlight = false
-                if self.connection == connection, generation == attemptGeneration, environment() == nil {
+                // A changed target does not undo a successful write on the same connection.
+                if self.connection == connection, environment() == nil {
                     if accepted != target {
-                        diagnostics.record("aula.delivery.accepted", fields: [
+                        diagnostics.recordAsync("aula.delivery.accepted", fields: [
                             "command": String(describing: target), "connection": connection.selectionID.uuidString,
                         ])
                     }
                     accepted = target
-                    notice = nil
+                    if generation == attemptGeneration { notice = nil }
                 }
                 update(command)
             } catch {
@@ -141,7 +93,7 @@ final class AULADeliveryController {
                 } else {
                     notice = error.localizedDescription
                 }
-                diagnostics.record("aula.delivery.failed", fields: ["error": error.localizedDescription])
+                diagnostics.recordAsync("aula.delivery.failed", fields: ["error": error.localizedDescription])
             }
         }
     }
