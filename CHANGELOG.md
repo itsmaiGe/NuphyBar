@@ -10,7 +10,11 @@
 - Kept Air60's amber double-pulse and green-breathing previews separate from Halo/AULA effects.
 - Included Halo installer tests in firmware checks and checked every shell script in CI.
 - Prevented spawned integration processes from retaining diagnostic and transmission file locks.
-- Rewrote both READMEs with release-versus-source guidance, exact keyboard compatibility, lighting behavior, and outstanding physical verification.
+- Streamlined both READMEs around current keyboard/agent support and updated `SECURITY.md` and `CONTRIBUTING.md` accordingly.
+- Replaced full-file diagnostics rewrites with lock-guarded NDJSON append/rotation, background async App recording/export, and CommonCrypto SHA-256.
+- Moved state file loading off the main actor with single-fd fingerprint skipping, single-pass reduction, throttled duplicate active-event skipping, and in-memory AULA keepalive checks.
+- Fixed A→B→A delivery cache staleness, added PID + start-time exited-process cleanup, added Claude `StopFailure`/`Interrupt` (filtering subagent events) and Codex `Interrupt` with automatic config upgrades, and fixed Hermes path escaping and 2-space YAML indentation.
+- Narrowed Bluetooth HID discovery by vendor ID, deduplicated encoded NuPhy BLE frames, sent best-effort idle lighting on app quit, and updated `build_and_run.sh` to build before stopping the running app.
 
 These changes are not included in the published v0.5.9 assets. Air60 `stable-v7` firmware is unchanged.
 

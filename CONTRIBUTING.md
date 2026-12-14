@@ -19,6 +19,8 @@ done
 ./firmware/halo75-v2-ansi/test.sh
 ```
 
+If Command Line Tools defaults to an SDK missing the SwiftUI macro plugin, pass a compatible SDK explicitly (for example `swift test --sdk /path/to/MacOSX.sdk`) and use the same SDK for release builds. Do not remove SwiftUI state macros to work around a toolchain setup issue.
+
 ## Air60 V2 firmware checks
 
 ```bash
