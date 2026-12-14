@@ -168,7 +168,7 @@ public final class RecoveryDiagnostics: @unchecked Sendable {
                     if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
                     return
                 }
-                if !(try tryWithFileLock(timeoutMs: 25) { try appendLine(entry, to: url) }) {
+                if !(try tryWithFileLock(timeoutMs: 200) { try appendLine(entry, to: url) }) {
                     droppedCount += 1
                 }
             }
@@ -261,6 +261,7 @@ public final class RecoveryDiagnostics: @unchecked Sendable {
         defer { Darwin.close(fd) }
 
         let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeoutMs) * 1_000_000
+        var sleepMicros: useconds_t = 100
         while true {
             if flock(fd, LOCK_EX | LOCK_NB) == 0 {
                 defer { _ = flock(fd, LOCK_UN) }
@@ -269,7 +270,8 @@ public final class RecoveryDiagnostics: @unchecked Sendable {
             }
             if errno == EINTR { continue }
             if errno != EWOULDBLOCK || DispatchTime.now().uptimeNanoseconds >= deadline { return false }
-            usleep(500)
+            usleep(sleepMicros)
+            sleepMicros = min(sleepMicros * 2, 500)
         }
     }
 }
