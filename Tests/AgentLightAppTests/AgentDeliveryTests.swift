@@ -155,3 +155,16 @@ func aToBToARestoresTarget() throws {
     #expect(finishedRestore)
     #expect(delivery.begin() == nil)
 }
+
+@MainActor
+@Test("commands that look the same on the connected keyboard are delivered as one")
+func visibleCommandCollapsesIdenticalLooks() {
+    #expect(AppModel.visibleCommand(.toolRunning, profile: .halo75V2Bluetooth) == .working)
+    #expect(AppModel.visibleCommand(.outputting, profile: .air60V2Bluetooth) == .working)
+    #expect(AppModel.visibleCommand(.toolRunning, profile: .aulaF99ProBluetooth) == .working)
+    // AULA shows output in yellow and the USB firmware animates each state differently.
+    #expect(AppModel.visibleCommand(.outputting, profile: .aulaF99ProBluetooth) == .outputting)
+    #expect(AppModel.visibleCommand(.toolRunning, profile: .halo75V2USB) == .toolRunning)
+    #expect(AppModel.visibleCommand(.waiting, profile: .halo75V2Bluetooth) == .waiting)
+    #expect(AppModel.visibleCommand(.complete, profile: .aulaF99ProBluetooth) == .complete)
+}

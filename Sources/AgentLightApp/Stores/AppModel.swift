@@ -100,7 +100,8 @@ final class AppModel {
         now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
         uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         diagnostics: RecoveryDiagnostics = .shared,
-        startMonitoring: Bool = true
+        startMonitoring: Bool = true,
+        lifecycleCenter: NotificationCenter? = nil
     ) {
         self.keyboard = keyboard
         self.stateReader = StateFileReader(stateFile: stateFile, diagnostics: diagnostics)
@@ -120,14 +121,18 @@ final class AppModel {
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development",
             "source": Bundle.main.object(forInfoDictionaryKey: "NuphyBarSourceRevision") as? String ?? "development",
         ])
-        if startMonitoring {
+        if startMonitoring || lifecycleCenter != nil {
             lifecycleMonitor = SystemLifecycleMonitor(
+                center: lifecycleCenter ?? NSWorkspace.shared.notificationCenter,
+                screenSleeping: lifecycleCenter == nil ? CGDisplayIsAsleep(CGMainDisplayID()) != 0 : false,
                 resumeHandler: { [weak self] in self?.rebuildHIDSessionAfterWake() },
                 powerChanged: { [weak self] in
                     guard let self, self.isAULA else { return }
                     self.evaluateDelivery()
                 }
             )
+        }
+        if startMonitoring {
             startKeyboardConnectionObserver()
             refreshConnection()
             refreshIntegrations()
@@ -371,16 +376,20 @@ final class AppModel {
         let presentation = cachedState.presentation(now: now)
         scheduleAgentExpiration(presentation.nextExpiration, now: now)
 
+        let command = Self.visibleCommand(presentation.command, profile: keyboardProfile)
+
         if isAULA {
             guard hidAccessState == .granted else { return }
-            aulaDelivery?.update(presentation.command, refresh: force)
+            aulaDelivery?.update(command, refresh: force)
             return
         }
-        deliveryState.update(command: presentation.command, revision: stateRevision)
+        // No NuPhy writes while the Mac sleeps (including dark wakes); wake rebuilds the session and resends.
+        if lifecycleMonitor?.isSystemSleeping == true { return }
+        deliveryState.update(command: command, revision: stateRevision)
         // USB firmware expires active states after 15 minutes; renew every five minutes.
         guard hidAccessState == .granted, isConnected, isDeliveryReady,
               let attempt = deliveryState.begin(
-                force: force && presentation.command != .idle,
+                force: force && command != .idle,
                 refreshInterval: isHaloUSB ? 5 * 60 : nil,
                 now: uptime()
               ) else { return }
@@ -402,6 +411,19 @@ final class AppModel {
                 hidLogger.error("Keyboard state send failed: \(String(describing: error), privacy: .public)")
             }
             evaluateDelivery()
+        }
+    }
+
+    /// Collapses commands that look identical on the connected keyboard, so a tool call
+    /// inside a red task does not cause another Bluetooth write. Report encoding is unchanged.
+    static func visibleCommand(_ command: AgentLightCommand, profile: NuPhyHIDDeviceProfile?) -> AgentLightCommand {
+        switch (profile, command) {
+        case (.halo75V2Bluetooth, .toolRunning), (.halo75V2Bluetooth, .outputting),
+             (.air60V2Bluetooth, .toolRunning), (.air60V2Bluetooth, .outputting),
+             (.aulaF99ProBluetooth, .toolRunning):
+            return .working
+        default:
+            return command
         }
     }
 

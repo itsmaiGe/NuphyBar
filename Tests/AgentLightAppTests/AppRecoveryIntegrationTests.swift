@@ -1,5 +1,6 @@
 import AgentLightCore
 import AgentLightHID
+import AppKit
 import Darwin
 import Foundation
 import Testing
@@ -235,4 +236,30 @@ func terminationSendsIdle() async {
         delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
     app.prepareForTermination()
     #expect(await keyboard.sentIdleOnTermination)
+}
+
+@MainActor
+@Test("no NuPhy write happens while the Mac sleeps; the latest state is sent after wake")
+func noWritesWhileSleeping() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = AgentStateFile(url: folder.appending(path: "state.json"))
+    let center = NotificationCenter()
+    let keyboard = RecordingKeyboard()
+    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
+        now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false, lifecycleCenter: center)
+    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
+        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
+    await waitForCommands(1, keyboard: keyboard)
+    center.post(name: NSWorkspace.willSleepNotification, object: nil)
+    // A dark-wake automation reports work while the system is asleep.
+    _ = try file.apply(.init(provider: .codex, sessionID: "s", status: .working), now: 100)
+    app.applyAgentStateIfChanged()
+    try? await Task.sleep(for: .milliseconds(150))
+    #expect(await keyboard.commands == [.idle])
+    center.post(name: NSWorkspace.didWakeNotification, object: nil)
+    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
+        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
+    await waitForCommands(2, keyboard: keyboard)
+    #expect(await keyboard.commands == [.idle, .working])
 }

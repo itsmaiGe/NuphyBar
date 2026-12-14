@@ -166,6 +166,8 @@ func aulaRevertsAfterInFlightWrite() async {
     let controller = makeController(keyboard, environment)
     controller.update(.idle)
     await settle(controller)
+    // The factory-effect report is never sent to a keyboard this app has not colored.
+    #expect(await keyboard.commands.isEmpty)
 
     await keyboard.configure(hold: true)
     controller.update(.working)
@@ -174,5 +176,5 @@ func aulaRevertsAfterInFlightWrite() async {
     controller.update(.idle)
     await keyboard.release()
     await settle(controller)
-    #expect(await keyboard.commands == [.idle, .working, .idle])
+    #expect(await keyboard.commands == [.working, .idle])
 }
