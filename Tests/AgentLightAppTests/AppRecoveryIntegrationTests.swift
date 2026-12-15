@@ -93,8 +93,14 @@ func appRestoresLatestPersistedState(productName: String) async throws {
     _ = try file.apply(.init(provider: .codex, sessionID: "test", status: .complete), now: 50)
     app.handleKeyboardConnection(.connected(productName: productName, profile: devProfile,
         delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(2, keyboard: keyboard)
-    #expect(await keyboard.commands == [.working, .idle])
+    if devProfile == .aulaF99ProBluetooth {
+        // AULA returns to its stock effect by itself; nothing is sent for idle.
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(await keyboard.commands == [.working])
+    } else {
+        await waitForCommands(2, keyboard: keyboard)
+        #expect(await keyboard.commands == [.working, .idle])
+    }
 }
 
 @MainActor
@@ -262,4 +268,18 @@ func noWritesWhileSleeping() async throws {
         delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
     await waitForCommands(2, keyboard: keyboard)
     #expect(await keyboard.commands == [.idle, .working])
+}
+
+@MainActor
+@Test("quitting never sends the AULA factory-effect report")
+func terminationSkipsAULAIdle() async {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let keyboard = RecordingKeyboard()
+    let app = AppModel(keyboard: keyboard, stateFile: AgentStateFile(url: folder.appending(path: "state.json")),
+        checkAccess: { .granted }, now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
+    app.handleKeyboardConnection(.connected(productName: "AULA-F99Pro 5.0", profile: .aulaF99ProBluetooth,
+        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
+    app.prepareForTermination()
+    #expect(await keyboard.sentIdleOnTermination == false)
 }

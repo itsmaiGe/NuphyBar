@@ -203,7 +203,8 @@ final class AppModel {
 
     func prepareForTermination() {
         guard hidAccessState == .granted, isConnected, isDeliveryReady else { return }
-        if isAULA, lifecycleMonitor?.pauseReason() != nil { return }
+        // AULA returns to its stock effect by itself; its factory-effect report blocks typing.
+        if isAULA { return }
         keyboard.sendIdleBestEffort()
     }
 

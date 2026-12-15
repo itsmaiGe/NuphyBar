@@ -44,7 +44,7 @@ private func makeController(_ keyboard: AULAKeyboard, _ environment: AULAEnviron
 }
 
 @MainActor
-@Test("AULA security and sleep pauses send nothing and restore the latest idle", arguments: [AULAPauseReason.secureInput, .sleeping])
+@Test("AULA security and sleep pauses send nothing and end at idle", arguments: [AULAPauseReason.secureInput, .sleeping])
 func aulaPauseRestoresLatest(reason: AULAPauseReason) async {
     let keyboard = AULAKeyboard(), environment = AULAEnvironment()
     let controller = makeController(keyboard, environment)
@@ -61,7 +61,7 @@ func aulaPauseRestoresLatest(reason: AULAPauseReason) async {
     await settle(controller)
     for _ in 0..<100 { controller.update(.idle, refresh: true) }
     await settle(controller)
-    #expect(await keyboard.commands == [.working, .idle])
+    #expect(await keyboard.commands == [.working]) // idle sends nothing; AULA returns to its stock effect
     #expect(controller.notice == nil)
 }
 
@@ -121,11 +121,11 @@ func aulaOldCompletion() async {
     #expect(await keyboard.commands.count == 1)
     await keyboard.release()
     await settle(controller)
-    #expect(await keyboard.commands == [.working, .idle])
+    #expect(await keyboard.commands == [.working]) // idle sends nothing; AULA returns to its stock effect
 }
 
 @MainActor
-@Test("AULA simulated eight-hour keepalive has no task expiry and stops on idle")
+@Test("AULA simulated eight-hour keepalive has no task expiry and stops on idle without another report")
 func aulaEightHourKeepalive() async {
     let keyboard = AULAKeyboard(), environment = AULAEnvironment()
     let controller = makeController(keyboard, environment)
@@ -139,8 +139,9 @@ func aulaEightHourKeepalive() async {
     await settle(controller)
     for _ in 0..<60 { controller.update(.idle, refresh: true) }
     await settle(controller)
-    #expect(await keyboard.commands.count == 28_801)
-    #expect(await keyboard.commands.last == .idle)
+    // Idle stops the refresh and sends no factory-effect report.
+    #expect(await keyboard.commands.count == 28_800)
+    #expect(await keyboard.commands.last == .working)
 }
 
 @MainActor
@@ -160,13 +161,13 @@ func aulaPowerEvents() {
 }
 
 @MainActor
-@Test("AULA restores idle when target reverts during an in-flight working write")
+@Test("AULA returns to idle without a report when the target reverts during an in-flight write")
 func aulaRevertsAfterInFlightWrite() async {
     let keyboard = AULAKeyboard(), environment = AULAEnvironment()
     let controller = makeController(keyboard, environment)
     controller.update(.idle)
     await settle(controller)
-    // The factory-effect report is never sent to a keyboard this app has not colored.
+    // Idle never sends the factory-effect report.
     #expect(await keyboard.commands.isEmpty)
 
     await keyboard.configure(hold: true)
@@ -176,5 +177,5 @@ func aulaRevertsAfterInFlightWrite() async {
     controller.update(.idle)
     await keyboard.release()
     await settle(controller)
-    #expect(await keyboard.commands == [.working, .idle])
+    #expect(await keyboard.commands == [.working]) // idle sends nothing; AULA returns to its stock effect
 }

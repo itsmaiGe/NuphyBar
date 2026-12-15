@@ -15,9 +15,6 @@ final class AULADeliveryController {
     private var connection: HIDConnectionIdentity?
     private var command: AgentLightCommand = .idle
     private var accepted: AgentLightCommand?
-    /// The idle report restores the factory effect. Send it only after a color was sent,
-    /// never to a keyboard this app has not colored.
-    private var needsFactoryRestore = false
     private var generation: UInt64 = 0
     private(set) var inFlight = false
     private var retryAt: TimeInterval = 0
@@ -57,7 +54,16 @@ final class AULADeliveryController {
         if let pause { notice = pause.message; return }
         guard clock() >= retryAt else { return }
         guard let connection, !inFlight else { return }
-        if target == .idle, !needsFactoryRestore { notice = nil; return }
+        if target == .idle {
+            // The keyboard returns to its stock effect by itself once real-time refreshes stop.
+            // The factory-effect report (0x03) is never sent: it blocks typing for seconds.
+            if accepted != .idle {
+                accepted = .idle
+                diagnostics.recordAsync("aula.idle", fields: ["connection": connection.selectionID.uuidString])
+            }
+            notice = nil
+            return
+        }
         guard accepted != target || (refresh && target != .idle) else { notice = nil; return }
         let attemptGeneration = generation
         inFlight = true
@@ -68,14 +74,11 @@ final class AULADeliveryController {
                 update(command)
                 return
             }
-            // A color report may reach the keyboard even if the connection changes before acknowledgment.
-            if target != .idle { needsFactoryRestore = true }
             do {
                 try await keyboard.send(target, connection: connection)
                 inFlight = false
                 // A changed target does not undo a successful write on the same connection.
                 if self.connection == connection, environment() == nil {
-                    if target == .idle { needsFactoryRestore = false }
                     if accepted != target {
                         diagnostics.recordAsync("aula.delivery.accepted", fields: [
                             "command": String(describing: target), "connection": connection.selectionID.uuidString,
