@@ -9,7 +9,7 @@ public enum AgentStateChangeNotification {
     fileprivate static let name = "com.maige.NuphyBar.agent-state-changed"
 
     @discardableResult
-    static func post() -> Bool {
+    public static func post() -> Bool {
         name.withCString { notify_post($0) == NOTIFY_STATUS_OK }
     }
 

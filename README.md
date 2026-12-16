@@ -58,7 +58,7 @@ Requirements: **macOS 14 or later** (the supplied packaging workflow targets **A
 
 Actual triggers depend on the events exposed by each agent; standard Codex hooks do not emit streaming text deltas, so **outputting** is available through the protocol and CLI but is not inferred from tool completion.
 
-When multiple sessions overlap, priority is `error > waiting > tool running > outputting > working > complete > idle`. `complete` and `error` expire after about 15 seconds, returning control to remaining active sessions or idle.
+A task starts when you submit a request and ends when the agent reports that it stopped, finished or failed. Every finished task shows complete (or error) for about 15 seconds, even while other tasks keep working, because that task is what needs your attention. A new request ends that light at once, so the keyboard shows the work you just started. Priority is `waiting > error > complete > tool running > outputting > working > idle`. Turns you did not request, such as Codex scheduled automations, do not light the keyboard.
 
 ## Supported agents
 
@@ -76,9 +76,9 @@ Installers preserve unrelated settings and refuse to overwrite unmarked files wi
 
 ## How it works and known limits
 
-Agent hooks write lifecycle events to a local state file, the menu-bar app combines active sessions, and the selected keyboard receives state commands only (no animation frames are streamed; NuPhy animations run in firmware and AULA shows stock solid colors). On app quit, NuphyBar sends a best-effort idle state to NuPhy keyboards to restore stock lighting; AULA keyboards return to their stock effect on their own once NuphyBar stops sending colors.
+Agent hooks append one lifecycle event to a local journal, the menu-bar app turns the events into tasks, and the selected keyboard receives state commands only (no animation frames are streamed; NuPhy animations run in firmware and AULA shows stock solid colors). On app quit, NuphyBar sends a best-effort idle state to NuPhy keyboards to restore stock lighting; AULA keyboards return to their stock effect on their own once NuphyBar stops sending colors.
 
-Active tasks have no fixed timeout so long jobs stay lit. When an owning agent process exits, NuphyBar clears its stale active state automatically; if the process remains running without emitting a closing or interrupt event, the light can stay active until that session ends or the agent restarts.
+Active tasks have no fixed timeout so long jobs stay lit. When an owning agent process exits, NuphyBar ends its tasks automatically; if the process remains running without emitting a closing or interrupt event (for example after Esc in Claude Code), the light stays active until your next request in that session or until the agent exits.
 
 **Keyboard → Recovery Diagnostics → Export** saves a bounded local diagnostic journal with hashed session identifiers and no prompt or transcript content. Physical validation progress for experimental keyboards is tracked in [Halo recovery validation](docs/recovery-validation.md) and [AULA validation](docs/aula-recovery-validation.md).
 

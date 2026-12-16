@@ -15,21 +15,23 @@ struct AgentLightCLI {
             case .send(let command):
                 try NuPhyHIDTransport().send(command)
             case .hook(let provider, let eventName):
-                let owner = AgentProcessOwner.capture(provider: provider)
+                let context = AgentProcessContext.capture(provider: provider)
                 let payload = FileHandle.standardInput.readDataToEndOfFile()
-                if var event = try HookEventMapper.map(
+                if let event = try HookEventMapper.map(
                     provider: provider,
                     eventName: eventName,
-                    payload: payload
+                    payload: payload,
+                    at: context.invocationTime ?? Date().timeIntervalSince1970,
+                    context: context
                 ) {
-                    event.owner = owner
-                    try recordAgentEvent(event, eventName: eventName)
+                    try record(event, eventName: eventName)
                 }
                 if let response = HookEventMapper.response(provider: provider, eventName: eventName) {
                     FileHandle.standardOutput.write(response + Data("\n".utf8))
                 }
-            case .event(let event):
-                try recordAgentEvent(event, eventName: nil)
+            case .event(let provider, let sessionID, let signal):
+                try record(TaskEvent(provider: provider, sessionID: sessionID, signal: signal,
+                                     at: Date().timeIntervalSince1970), eventName: nil)
             }
         } catch {
             RecoveryDiagnostics.shared.record("helper.failed", fields: ["error": String(describing: type(of: error))])
@@ -38,21 +40,22 @@ struct AgentLightCLI {
         }
     }
 
-    private static func recordAgentEvent(_ event: AgentEvent, eventName: String?) throws {
-        // Hooks only persist state. The menu app owns HID access and sends the report.
-        let result = try AgentStateFile().recordDetailed(
-            event,
-            now: Int64(Date().timeIntervalSince1970)
-        )
-        if result.persisted {
-            var fields = [
-                "provider": event.provider.rawValue,
-                "session": RecoveryDiagnostics.anonymousID(event.sessionID),
-                "turn": event.turnID.map(RecoveryDiagnostics.anonymousID) ?? "unavailable",
-                "status": String(describing: event.status),
-            ]
-            if let eventName { fields["event"] = eventName }
-            RecoveryDiagnostics.shared.record("state.persisted", fields: fields)
+    /// Hooks only append the event. The menu bar app owns task state and HID access.
+    private static func record(_ event: TaskEvent, eventName: String?) throws {
+        try TaskJournal().append(event)
+        AgentStateChangeNotification.post()
+        // Tool progress is frequent; only task boundaries are worth a diagnostics write here.
+        switch event.signal {
+        case .activity, .implicitActivity: return
+        case .begin, .end, .sessionEnded: break
         }
+        var fields = [
+            "provider": event.provider.rawValue,
+            "session": RecoveryDiagnostics.anonymousID(event.sessionID),
+            "turn": event.taskID.map(RecoveryDiagnostics.anonymousID) ?? "unavailable",
+            "signal": String(describing: event.signal),
+        ]
+        if let eventName { fields["event"] = eventName }
+        RecoveryDiagnostics.shared.record("hook.appended", fields: fields)
     }
 }

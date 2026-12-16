@@ -8,48 +8,6 @@ import OSLog
 private let hidLogger = Logger(subsystem: "com.maige.NuphyBar", category: "HID")
 private let agentStateLogger = Logger(subsystem: "com.maige.NuphyBar", category: "AgentState")
 
-private actor StateFileReader {
-    private let stateFile: AgentStateFile
-    private let diagnostics: RecoveryDiagnostics
-    private var lastStamp: AgentStateFileStamp?
-    private var lastState = AgentState()
-
-    init(stateFile: AgentStateFile, diagnostics: RecoveryDiagnostics) {
-        self.stateFile = stateFile
-        self.diagnostics = diagnostics
-    }
-
-    func read(force: Bool, reconcileOwners: Bool) throws -> AgentState? {
-        if let snapshot = try stateFile.loadSnapshot(ifChangedFrom: force ? nil : lastStamp) {
-            lastStamp = snapshot.stamp
-            lastState = snapshot.state
-            if reconcileOwners {
-                reconcileOwnersBestEffort()
-            }
-            return lastState
-        }
-        if reconcileOwners, reconcileOwnersBestEffort() {
-            return lastState
-        }
-        return nil
-    }
-
-    @discardableResult
-    private func reconcileOwnersBestEffort() -> Bool {
-        do {
-            guard let reconciled = try stateFile.reconcileExitedOwners(in: lastState) else { return false }
-            lastStamp = reconciled.stamp
-            lastState = reconciled.state
-            return true
-        } catch {
-            diagnostics.recordAsync("state.owner.reconcile_failed", fields: [
-                "error": String(describing: type(of: error)),
-            ])
-            return false
-        }
-    }
-}
-
 @MainActor
 @Observable
 final class AppModel {
@@ -66,22 +24,21 @@ final class AppModel {
     var integrationNoticeProvider: AgentProvider?
 
     private let keyboard: any KeyboardControlling
-    private let stateReader: StateFileReader
+    private let engine: TaskEngine
     private let checkAccess: @Sendable () -> NuPhyHIDAccessState
-    private let now: @Sendable () -> Int64
+    private let now: @Sendable () -> Double
     private let uptime: @Sendable () -> TimeInterval
     private let diagnostics: RecoveryDiagnostics
     private let integrations: IntegrationController
     @ObservationIgnored private(set) var deliveryState = AgentCommandDeliveryState()
     @ObservationIgnored private var agentStateObservation: AgentStateChangeObservation?
-    @ObservationIgnored private var cachedState = AgentState()
-    @ObservationIgnored private var hasLoadedState = false
+    @ObservationIgnored private(set) var presentation = TaskBoardPresentation(command: .idle, nextChange: nil)
     @ObservationIgnored private var stateRevision: UInt64 = 0
-    @ObservationIgnored private var scheduledExpiration: Int64?
-    @ObservationIgnored private var isReloadingState = false
+    @ObservationIgnored private var scheduledExpiration: Double?
+    @ObservationIgnored private var isRefreshing = false
     @ObservationIgnored private var isExportingDiagnostics = false
-    @ObservationIgnored private var pendingReload = (queued: false, forceRead: false, forceDelivery: false, reconcileOwners: false)
-    @ObservationIgnored private var stateReloadTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingRefresh = (queued: false, reconcile: false, forceDelivery: false)
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var agentExpirationTask: Task<Void, Never>?
     @ObservationIgnored private var agentFallbackTask: Task<Void, Never>?
     @ObservationIgnored private var aulaRealtimeRGBKeepaliveTask: Task<Void, Never>?
@@ -95,16 +52,16 @@ final class AppModel {
 
     init(
         keyboard: any KeyboardControlling = KeyboardController(),
-        stateFile: AgentStateFile = AgentStateFile(),
+        engine: TaskEngine? = nil,
         checkAccess: @escaping @Sendable () -> NuPhyHIDAccessState = { NuPhyHIDTransport.accessState },
-        now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) },
+        now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
         uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         diagnostics: RecoveryDiagnostics = .shared,
         startMonitoring: Bool = true,
         lifecycleCenter: NotificationCenter? = nil
     ) {
         self.keyboard = keyboard
-        self.stateReader = StateFileReader(stateFile: stateFile, diagnostics: diagnostics)
+        self.engine = engine ?? TaskEngine(diagnostics: diagnostics)
         self.checkAccess = checkAccess
         self.now = now
         self.uptime = uptime
@@ -141,7 +98,7 @@ final class AppModel {
     }
 
     deinit {
-        stateReloadTask?.cancel()
+        refreshTask?.cancel()
         agentExpirationTask?.cancel()
         agentFallbackTask?.cancel()
         aulaRealtimeRGBKeepaliveTask?.cancel()
@@ -228,9 +185,10 @@ final class AppModel {
 
     private func startAgentMonitor() {
         do {
+            // Hooks post this after appending an event; read the journal right away.
             agentStateObservation = try AgentStateChangeNotification.observe { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.scheduleStateReload(forceRead: false, reconcileOwners: false)
+                    self?.requestRefresh(reconcile: false)
                 }
             }
         } catch {
@@ -238,13 +196,14 @@ final class AppModel {
                 "Could not register Agent state notifications: \(String(describing: error), privacy: .public)"
             )
         }
+        // Recovery for missed notifications, exited owners and lost ending hooks.
         agentFallbackTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                self?.scheduleStateReload(forceRead: false, reconcileOwners: true)
+                self?.requestRefresh(reconcile: true)
             }
         }
-        scheduleStateReload(forceRead: true, reconcileOwners: true)
+        requestRefresh(reconcile: true)
     }
 
     private func startKeyboardConnectionObserver() {
@@ -259,7 +218,7 @@ final class AppModel {
 
     private func rebuildHIDSessionAfterWake() {
         if isAULA {
-            scheduleStateReload(forceRead: true, reconcileOwners: true)
+            requestRefresh(reconcile: true)
             return
         }
         isDeliveryReady = false
@@ -303,7 +262,7 @@ final class AppModel {
             isDeliveryReady = true
             keyboardError = nil
             hidLogger.info("Keyboard HID session is ready")
-            scheduleStateReload(forceRead: true, reconcileOwners: true)
+            requestRefresh(reconcile: true)
         case .unavailable(let error):
             isConnected = false
             isDeliveryReady = false
@@ -315,68 +274,57 @@ final class AppModel {
     }
 
     func applyAgentStateIfChanged(force: Bool = false) {
-        scheduleStateReload(forceRead: false, forceDelivery: force, reconcileOwners: true)
+        requestRefresh(reconcile: true, forceDelivery: force)
     }
 
-    private func scheduleStateReload(
-        forceRead: Bool,
-        forceDelivery: Bool = false,
-        reconcileOwners: Bool = false
-    ) {
-        if isReloadingState {
-            pendingReload.queued = true
-            pendingReload.forceRead = pendingReload.forceRead || forceRead
-            pendingReload.forceDelivery = pendingReload.forceDelivery || forceDelivery
-            pendingReload.reconcileOwners = pendingReload.reconcileOwners || reconcileOwners
+    /// Serialized refresh: read new hook events (and optionally run recovery), then deliver.
+    private func requestRefresh(reconcile: Bool, forceDelivery: Bool = false) {
+        if isRefreshing {
+            pendingRefresh.queued = true
+            pendingRefresh.reconcile = pendingRefresh.reconcile || reconcile
+            pendingRefresh.forceDelivery = pendingRefresh.forceDelivery || forceDelivery
             return
         }
-        isReloadingState = true
-        stateReloadTask = Task { [weak self] in
+        isRefreshing = true
+        refreshTask = Task { [weak self] in
             guard let self else { return }
-            var shouldDrainPending = false
             defer {
-                isReloadingState = false
-                if shouldDrainPending && pendingReload.queued {
-                    let next = pendingReload
-                    pendingReload = (false, false, false, false)
-                    scheduleStateReload(
-                        forceRead: next.forceRead,
-                        forceDelivery: next.forceDelivery,
-                        reconcileOwners: next.reconcileOwners
-                    )
+                isRefreshing = false
+                if pendingRefresh.queued, !Task.isCancelled {
+                    let next = pendingRefresh
+                    pendingRefresh = (false, false, false)
+                    requestRefresh(reconcile: next.reconcile, forceDelivery: next.forceDelivery)
                 }
             }
             do {
-                let updated = try await stateReader.read(force: forceRead, reconcileOwners: reconcileOwners)
-                guard !Task.isCancelled else { return }
+                let now = now()
+                _ = reconcile ? try await engine.reconcile(now: now) : try await engine.ingest(now: now)
                 agentStateError = nil
-                if let updated {
-                    if !hasLoadedState || updated != cachedState {
-                        hasLoadedState = true
-                        cachedState = updated
-                        stateRevision &+= 1
-                        diagnostics.recordAsync("state.target.changed", fields: [
-                            "revision": String(stateRevision),
-                        ])
-                    }
-                }
-                evaluateDelivery(force: forceDelivery)
             } catch {
-                guard !Task.isCancelled else { return }
                 if agentStateError != error.localizedDescription {
-                    agentStateLogger.error("Cannot read Agent state: \(String(describing: error), privacy: .public)")
+                    agentStateLogger.error("Cannot read Agent tasks: \(String(describing: error), privacy: .public)")
                 }
                 agentStateError = error.localizedDescription
             }
-            shouldDrainPending = true
+            guard !Task.isCancelled else { return }
+            await updatePresentation(forceDelivery: forceDelivery)
         }
     }
 
-    private func evaluateDelivery(force: Bool = false) {
-        let now = now()
-        let presentation = cachedState.presentation(now: now)
-        scheduleAgentExpiration(presentation.nextExpiration, now: now)
+    private func updatePresentation(forceDelivery: Bool = false) async {
+        let updated = await engine.presentation(now: now())
+        if updated.command != presentation.command {
+            stateRevision &+= 1
+            diagnostics.recordAsync("state.target.changed", fields: [
+                "revision": String(stateRevision), "command": String(describing: updated.command),
+            ])
+        }
+        presentation = updated
+        evaluateDelivery(force: forceDelivery)
+    }
 
+    private func evaluateDelivery(force: Bool = false) {
+        scheduleAgentExpiration(presentation.nextChange, now: now())
         let command = Self.visibleCommand(presentation.command, profile: keyboardProfile)
 
         if isAULA {
@@ -428,7 +376,8 @@ final class AppModel {
         }
     }
 
-    private func scheduleAgentExpiration(_ expiration: Int64?, now: Int64) {
+    /// Ends a completion flash on time; this is presentation only, never task lifecycle.
+    private func scheduleAgentExpiration(_ expiration: Double?, now: Double) {
         guard expiration != scheduledExpiration else { return }
         agentExpirationTask?.cancel()
         scheduledExpiration = expiration
@@ -436,14 +385,13 @@ final class AppModel {
             agentExpirationTask = nil
             return
         }
-
         let delay = max(0, expiration - now)
         agentExpirationTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard let self else { return }
             agentExpirationTask = nil
             scheduledExpiration = nil
-            scheduleStateReload(forceRead: true, reconcileOwners: false)
+            await updatePresentation()
         }
     }
 

@@ -46,7 +46,7 @@ enum POSIXFileIO {
             } else if errno == EINTR {
                 continue
             } else {
-                throw AgentStateFileError.invalidState
+                throw POSIXIOError.ioFailed("读取", errno)
             }
         }
     }
@@ -70,8 +70,8 @@ enum POSIXFileIO {
 }
 
 public final class RecoveryDiagnostics: @unchecked Sendable {
-    public static let shared = RecoveryDiagnostics(url: AgentStateFile.defaultURL
-        .deletingLastPathComponent().appending(path: "recovery-diagnostics.json"))
+    public static let shared = RecoveryDiagnostics(
+        url: TaskJournal.defaultDirectory.appending(path: "recovery-diagnostics.json"), capacity: 4096)
 
     public struct Entry: Codable, Sendable {
         public let time: TimeInterval

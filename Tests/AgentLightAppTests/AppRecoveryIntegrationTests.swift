@@ -34,252 +34,199 @@ private func profile(for productName: String) -> NuPhyHIDDeviceProfile {
     }
 }
 
+/// A temporary journal and an app wired to it, without background monitors.
+@MainActor
+private struct Harness {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let clock = TestClock<Double>(100)
+    let uptime = TestClock<TimeInterval>(0)
+    let owners = TestClock<AgentOwnerStatus>(.alive)
+    let keyboard = RecordingKeyboard()
+    let journal: TaskJournal
+    let app: AppModel
+
+    init(lifecycleCenter: NotificationCenter? = nil) {
+        journal = TaskJournal(url: folder.appending(path: "events.ndjson"))
+        let owners = owners
+        let engine = TaskEngine(journal: journal, snapshotURL: folder.appending(path: "tasks.json"),
+                                ownerStatus: { _ in owners.read() })
+        let clock = clock, uptime = uptime
+        app = AppModel(keyboard: keyboard, engine: engine, checkAccess: { .granted },
+                       now: { clock.read() }, uptime: { uptime.read() }, diagnostics: RecoveryDiagnostics(),
+                       startMonitoring: false, lifecycleCenter: lifecycleCenter)
+    }
+
+    func append(_ provider: AgentProvider, _ session: String, turn: String? = nil, _ signal: TaskSignal,
+                at: Double, owner: AgentProcessOwner? = nil) throws {
+        try journal.append(TaskEvent(provider: provider, sessionID: session, taskID: turn, signal: signal, at: at,
+                                     owner: owner))
+    }
+
+    func connect(_ productName: String = "NuPhy Halo75 V2-1") {
+        app.handleKeyboardConnection(.connected(productName: productName, profile: profile(for: productName),
+            delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
+    }
+
+    func cleanUp() { try? FileManager.default.removeItem(at: folder) }
+
+    func waitForCommands(_ count: Int) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while ContinuousClock.now < deadline {
+            if await keyboard.commands.count >= count, app.deliveryState.inFlight == nil { return }
+            await Task.yield()
+        }
+        Issue.record("the app did not send expected \(count) commands; got \(await keyboard.commands)")
+    }
+
+    func settle() async {
+        try? await Task.sleep(for: .milliseconds(60))
+    }
+}
+
 @MainActor
 @Test("five-second reconciliation renews Halo USB while Bluetooth stays quiet", arguments: [
     "NuPhy Halo75 V2 NuphyBar", "NuPhy Halo75 V2-1", "NuPhy Air60 V2-1",
 ])
 func appRenewsOnlyHaloUSB(productName: String) async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let file = AgentStateFile(url: folder.appending(path: "state.json"))
-    _ = try file.apply(.init(provider: .codex, sessionID: "long-task", status: .working), now: 1)
-    let keyboard = RecordingKeyboard()
-    let clock = TestClock<TimeInterval>(0)
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, uptime: { clock.read() }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    app.handleKeyboardConnection(.connected(productName: productName, profile: profile(for: productName),
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(1, keyboard: keyboard)
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while app.deliveryState.inFlight != nil, ContinuousClock.now < deadline { await Task.yield() }
-    #expect(app.deliveryState.inFlight == nil)
-    clock.set(301)
-    app.applyAgentStateIfChanged()
+    let h = Harness()
+    defer { h.cleanUp() }
+    try h.append(.codex, "long-task", turn: "t", .begin, at: 1)
+    h.connect(productName)
+    await h.waitForCommands(1)
+    h.uptime.set(301)
+    h.app.applyAgentStateIfChanged()
     if productName == "NuPhy Halo75 V2 NuphyBar" {
-        await waitForCommands(2, keyboard: keyboard)
-        #expect(await keyboard.commands == [.working, .working])
+        await h.waitForCommands(2)
+        #expect(await h.keyboard.commands == [.working, .working])
     } else {
-        try? await Task.sleep(for: .milliseconds(40))
-        #expect(app.deliveryState.inFlight == nil)
-        #expect(await keyboard.commands == [.working])
+        await h.settle()
+        #expect(await h.keyboard.commands == [.working])
     }
 }
 
 @MainActor
-private func waitForCommands(_ count: Int, keyboard: RecordingKeyboard) async {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while ContinuousClock.now < deadline {
-        if await keyboard.commands.count >= count { return }
-        await Task.yield()
-    }
-    Issue.record("the app did not send expected \(count) commands; got \(await keyboard.commands)")
-}
-
-@MainActor
-@Test("the app reads offline completion and delivers idle on reconnect", arguments: ["NuPhy Halo75 V2-1", "AULA-F99Pro 5.0"])
-func appRestoresLatestPersistedState(productName: String) async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let file = AgentStateFile(url: folder.appending(path: "state.json"))
-    _ = try file.apply(.init(provider: .codex, sessionID: "test", status: .working), now: 1)
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    let devProfile = profile(for: productName)
-    app.handleKeyboardConnection(.connected(productName: productName, profile: devProfile,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(1, keyboard: keyboard)
-    app.handleKeyboardConnection(.disconnected)
-    _ = try file.apply(.init(provider: .codex, sessionID: "test", status: .complete), now: 50)
-    app.handleKeyboardConnection(.connected(productName: productName, profile: devProfile,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    if devProfile == .aulaF99ProBluetooth {
+@Test("an ending that happened while disconnected is delivered as idle on reconnect, without an old flash",
+      arguments: ["NuPhy Halo75 V2-1", "AULA-F99Pro 5.0"])
+func appRestoresLatestState(productName: String) async throws {
+    let h = Harness()
+    defer { h.cleanUp() }
+    try h.append(.codex, "test", turn: "t", .begin, at: 1)
+    h.connect(productName)
+    await h.waitForCommands(1)
+    h.app.handleKeyboardConnection(.disconnected)
+    try h.append(.codex, "test", turn: "t", .end(.completed), at: 50)
+    h.connect(productName)
+    if productName == "AULA-F99Pro 5.0" {
         // AULA returns to its stock effect by itself; nothing is sent for idle.
-        try? await Task.sleep(for: .milliseconds(150))
-        #expect(await keyboard.commands == [.working])
+        await h.settle()
+        #expect(await h.keyboard.commands == [.working])
     } else {
-        await waitForCommands(2, keyboard: keyboard)
-        #expect(await keyboard.commands == [.working, .idle])
+        await h.waitForCommands(2)
+        #expect(await h.keyboard.commands == [.working, .idle])
     }
 }
 
 @MainActor
-@Test("polling reads changed contents even when the file timestamp is unchanged", arguments: ["NuPhy Halo75 V2-1", "AULA-F99Pro 5.0"])
-func appReadsChangedContents(productName: String) async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let file = AgentStateFile(url: folder.appending(path: "state.json"))
-    _ = try file.apply(.init(provider: .codex, sessionID: "test", status: .working), now: 1)
-    let originalDate = try file.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    app.handleKeyboardConnection(.connected(productName: productName, profile: profile(for: productName),
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(1, keyboard: keyboard)
-    _ = try file.apply(.init(provider: .codex, sessionID: "test", status: .waiting), now: 1)
-    if let originalDate {
-        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: file.url.path)
+@Test("R5: each completion flashes green for 15 seconds, then the remaining work shows red again")
+func parallelCompletionFlashes() async throws {
+    let h = Harness()
+    defer { h.cleanUp() }
+    try h.append(.codex, "long", turn: "a", .begin, at: 99)
+    try h.append(.claudeCode, "short", .begin, at: 99)
+    h.connect()
+    await h.waitForCommands(1)
+    try h.append(.claudeCode, "short", .end(.completed), at: 100)
+    h.app.applyAgentStateIfChanged()
+    await h.waitForCommands(2)
+    h.clock.set(115)
+    h.app.applyAgentStateIfChanged()
+    await h.waitForCommands(3)
+    #expect(await h.keyboard.commands == [.working, .complete, .working])
+}
+
+@MainActor
+@Test("a Claude Stop hook completes the task without any transcript evidence")
+func claudeStopIsAuthoritative() async throws {
+    let h = Harness()
+    defer { h.cleanUp() }
+    try h.append(.claudeCode, "c", .begin, at: 99)
+    h.connect()
+    await h.waitForCommands(1)
+    try h.append(.claudeCode, "c", .end(.completed), at: 100)
+    h.app.applyAgentStateIfChanged()
+    await h.waitForCommands(2)
+    h.clock.set(115)
+    h.app.applyAgentStateIfChanged()
+    await h.waitForCommands(3)
+    #expect(await h.keyboard.commands == [.working, .complete, .idle])
+}
+
+@MainActor
+@Test("R6: an exited owning process ends its active task")
+func exitedOwnerEndsTask() async throws {
+    let h = Harness()
+    defer { h.cleanUp() }
+    try h.append(.codex, "crashed", turn: "t", .begin, at: 99,
+                 owner: AgentProcessOwner(pid: 99999, startedSeconds: 1, startedMicroseconds: 1))
+    h.connect()
+    await h.waitForCommands(1)
+    h.owners.set(.exited)
+    h.app.applyAgentStateIfChanged()
+    await h.waitForCommands(2)
+    #expect(await h.keyboard.commands == [.working, .idle])
+}
+
+@MainActor
+@Test("R1/R7: an automation turn without a user request never lights the keyboard")
+func automationStaysIdle() async throws {
+    let h = Harness()
+    defer { h.cleanUp() }
+    h.connect()
+    await h.waitForCommands(1)
+    for (offset, signal) in [TaskSignal.activity(.toolRunning), .activity(.working), .end(.completed)].enumerated() {
+        try h.append(.codex, "automation", turn: "heartbeat", signal, at: 99 + Double(offset) / 10)
     }
-    app.applyAgentStateIfChanged()
-    await waitForCommands(2, keyboard: keyboard)
-    #expect(await keyboard.commands == [.working, .waiting])
-}
-
-@MainActor
-@Test("polling detects an in-place same-length overwrite with restored mtime")
-func appDetectsInPlaceSameLengthOverwrite() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let file = AgentStateFile(url: folder.appending(path: "state.json"))
-    _ = try file.apply(.init(provider: .codex, sessionID: "test", status: .working), now: 1)
-    let originalDate = try file.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(1, keyboard: keyboard)
-
-    let originalText = try String(contentsOf: file.url, encoding: .utf8)
-    let replaced = originalText.replacingOccurrences(of: "\"working\"", with: "\"waiting\"")
-    #expect(replaced.utf8.count == originalText.utf8.count)
-    let fd = Darwin.open(file.url.path, O_WRONLY)
-    #expect(fd >= 0)
-    _ = Array(replaced.utf8).withUnsafeBytes { Darwin.pwrite(fd, $0.baseAddress, $0.count, 0) }
-    Darwin.close(fd)
-    if let originalDate {
-        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: file.url.path)
-    }
-    app.applyAgentStateIfChanged()
-    await waitForCommands(2, keyboard: keyboard)
-    #expect(await keyboard.commands == [.working, .waiting])
-}
-
-@MainActor
-@Test("expiring a higher-priority session reveals an updated hidden session")
-func hiddenSessionUpdateRevealedOnExpiry() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let file = AgentStateFile(url: folder.appending(path: "state.json"))
-    _ = try file.apply(.init(provider: .claudeCode, sessionID: "a", status: .error), now: 100)
-    _ = try file.apply(.init(provider: .codex, sessionID: "b", status: .working), now: 100)
-    let clock = TestClock<Int64>(100)
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { clock.read() }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(1, keyboard: keyboard)
-    #expect(await keyboard.commands == [.error])
-
-    // Hidden session changes while masked by higher-priority error.
-    _ = try file.apply(.init(provider: .codex, sessionID: "b", status: .waiting), now: 110)
-    clock.set(116)
-    app.applyAgentStateIfChanged()
-    await waitForCommands(2, keyboard: keyboard)
-    #expect(await keyboard.commands == [.error, .waiting])
-}
-
-@MainActor
-@Test("exited owning process cleans up stale active work automatically")
-func exitedOwnerRemovesStaleSession() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let ownerState = TestClock<AgentOwnerStatus>(.alive)
-    let file = AgentStateFile(url: folder.appending(path: "state.json"), ownerStatus: { _ in ownerState.read() })
-    let fakeOwner = AgentProcessOwner(pid: 99999, startedSeconds: 1, startedMicroseconds: 1)
-    _ = try file.apply(.init(provider: .codex, sessionID: "crashed", status: .working, owner: fakeOwner), now: 100)
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(1, keyboard: keyboard)
-    #expect(await keyboard.commands == [.working])
-
-    ownerState.set(.exited)
-    app.applyAgentStateIfChanged()
-    await waitForCommands(2, keyboard: keyboard)
-    #expect(await keyboard.commands == [.working, .idle])
-}
-
-@MainActor
-@Test("owner reconciliation failure still delivers the freshly loaded snapshot")
-func reconcileFailureDoesNotDropSnapshot() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer {
-        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
-        try? FileManager.default.removeItem(at: folder)
-    }
-    let stateURL = folder.appending(path: "state.json")
-    let fakeOwner = AgentProcessOwner(pid: 99999, startedSeconds: 1, startedMicroseconds: 1)
-    let file = AgentStateFile(url: stateURL, ownerStatus: { _ in .exited })
-    _ = try file.apply(.init(provider: .codex, sessionID: "s1", status: .working, owner: fakeOwner), now: 100)
-    // Remove lock file and make directory read-only so reconcileExitedOwners write-lock fails.
-    try? FileManager.default.removeItem(at: folder.appending(path: "state.lock"))
-    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
-
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(1, keyboard: keyboard)
-    #expect(await keyboard.commands == [.working])
+    h.app.applyAgentStateIfChanged()
+    await h.settle()
+    #expect(await h.keyboard.commands == [.idle])
 }
 
 @MainActor
 @Test("app termination sends best-effort idle when keyboard is connected and ready")
 func terminationSendsIdle() async {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let file = AgentStateFile(url: folder.appending(path: "state.json"))
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    app.prepareForTermination()
-    #expect(await keyboard.sentIdleOnTermination)
+    let h = Harness()
+    defer { h.cleanUp() }
+    h.connect()
+    h.app.prepareForTermination()
+    #expect(await h.keyboard.sentIdleOnTermination)
 }
 
 @MainActor
 @Test("no NuPhy write happens while the Mac sleeps; the latest state is sent after wake")
 func noWritesWhileSleeping() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let file = AgentStateFile(url: folder.appending(path: "state.json"))
     let center = NotificationCenter()
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: file, checkAccess: { .granted },
-        now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false, lifecycleCenter: center)
-    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(1, keyboard: keyboard)
+    let h = Harness(lifecycleCenter: center)
+    defer { h.cleanUp() }
+    h.connect()
+    await h.waitForCommands(1)
     center.post(name: NSWorkspace.willSleepNotification, object: nil)
-    // A dark-wake automation reports work while the system is asleep.
-    _ = try file.apply(.init(provider: .codex, sessionID: "s", status: .working), now: 100)
-    app.applyAgentStateIfChanged()
-    try? await Task.sleep(for: .milliseconds(150))
-    #expect(await keyboard.commands == [.idle])
+    // A dark-wake request reports work while the system is asleep.
+    try h.append(.codex, "s", turn: "t", .begin, at: 100)
+    h.app.applyAgentStateIfChanged()
+    await h.settle()
+    #expect(await h.keyboard.commands == [.idle])
     center.post(name: NSWorkspace.didWakeNotification, object: nil)
-    app.handleKeyboardConnection(.connected(productName: "NuPhy Halo75 V2-1", profile: .halo75V2Bluetooth,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    await waitForCommands(2, keyboard: keyboard)
-    #expect(await keyboard.commands == [.idle, .working])
+    h.connect()
+    await h.waitForCommands(2)
+    #expect(await h.keyboard.commands == [.idle, .working])
 }
 
 @MainActor
 @Test("quitting never sends the AULA factory-effect report")
 func terminationSkipsAULAIdle() async {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let keyboard = RecordingKeyboard()
-    let app = AppModel(keyboard: keyboard, stateFile: AgentStateFile(url: folder.appending(path: "state.json")),
-        checkAccess: { .granted }, now: { 100 }, diagnostics: RecoveryDiagnostics(), startMonitoring: false)
-    app.handleKeyboardConnection(.connected(productName: "AULA-F99Pro 5.0", profile: .aulaF99ProBluetooth,
-        delivery: .ready(HIDConnectionIdentity(sessionID: UUID(), deviceID: 1))))
-    app.prepareForTermination()
-    #expect(await keyboard.sentIdleOnTermination == false)
+    let h = Harness()
+    defer { h.cleanUp() }
+    h.connect("AULA-F99Pro 5.0")
+    h.app.prepareForTermination()
+    #expect(await h.keyboard.sentIdleOnTermination == false)
 }

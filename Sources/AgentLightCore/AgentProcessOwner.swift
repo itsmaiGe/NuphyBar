@@ -65,14 +65,19 @@ public struct AgentProcessOwner: Codable, Equatable, Sendable {
         return .unknown
     }
 
-    private static func information(_ pid: Int32) -> proc_bsdinfo? {
+    public static func owner(of pid: Int32) -> AgentProcessOwner? {
+        guard pid > 1, let info = information(pid) else { return nil }
+        return identity(pid, info)
+    }
+
+    static func information(_ pid: Int32) -> proc_bsdinfo? {
         var info = proc_bsdinfo()
         let expected = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, expected) == expected else { return nil }
         return info
     }
 
-    private static func identity(_ pid: Int32, _ info: proc_bsdinfo) -> AgentProcessOwner {
+    static func identity(_ pid: Int32, _ info: proc_bsdinfo) -> AgentProcessOwner {
         AgentProcessOwner(
             pid: pid,
             startedSeconds: info.pbi_start_tvsec,

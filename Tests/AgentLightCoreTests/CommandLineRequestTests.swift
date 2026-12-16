@@ -30,9 +30,13 @@ func agentEvents() throws {
     #expect(try CommandLineRequest.parse(["hook", "antigravity", "PreInvocation"])
             == .hook(.antigravity, "PreInvocation"))
     #expect(try CommandLineRequest.parse(["event", "opencode", "working", "session-1"])
-            == .event(.init(provider: .openCode, sessionID: "session-1", status: .working)))
+            == .event(provider: .openCode, sessionID: "session-1", signal: .implicitActivity(.working)))
     #expect(try CommandLineRequest.parse(["event", "codex", "outputting", "session-2"])
-            == .event(.init(provider: .codex, sessionID: "session-2", status: .outputting)))
+            == .event(provider: .codex, sessionID: "session-2", signal: .implicitActivity(.outputting)))
+    #expect(try CommandLineRequest.parse(["event", "hermes", "complete", "s"])
+            == .event(provider: .hermes, sessionID: "s", signal: .end(.completed)))
+    #expect(try CommandLineRequest.parse(["event", "hermes", "idle", "s"])
+            == .event(provider: .hermes, sessionID: "s", signal: .sessionEnded))
     #expect(throws: CommandLineError.invalidCommand) {
         try CommandLineRequest.parse(["event", "opencode", "progress", "session-1", "4"])
     }

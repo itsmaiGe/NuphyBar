@@ -180,7 +180,8 @@ func claudeInstallIsSurgical() throws {
     let installedHooks = try #require(installed["hooks"] as? [String: Any])
     #expect(installedHooks["PostToolUse"] != nil)
     #expect(installedHooks["StopFailure"] != nil)
-    #expect(installedHooks["Interrupt"] != nil)
+    // Claude Code has no Interrupt hook event; Esc is recovered from the transcript.
+    #expect(installedHooks["Interrupt"] == nil)
     let notificationGroups = try #require(installedHooks["Notification"] as? [[String: Any]])
     #expect(notificationGroups.contains { $0["matcher"] as? String == "agent_needs_input|elicitation_dialog" })
 
@@ -371,7 +372,34 @@ func legacyMigrationUpgradesCodexAndClaudeHooks() throws {
     let claudeRoot = try json(at: claudeDir.appending(path: "settings.json"))
     let claudeHooks = try #require(claudeRoot["hooks"] as? [String: Any])
     #expect(claudeHooks["StopFailure"] != nil)
-    #expect(claudeHooks["Interrupt"] != nil)
+    #expect(claudeHooks["Interrupt"] == nil)
+}
+
+@Test("upgrading removes the Claude Interrupt hook written by v0.5.13 and keeps other tools' hooks")
+func migrationRemovesStaleClaudeInterrupt() throws {
+    let home = try temporaryHome()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let helper = "/Applications/NuphyBar.app/Contents/Helpers/agent-light"
+    let installer = IntegrationInstaller(homeURL: home, helperPath: helper)
+    try installer.install(.claudeCode)
+
+    let url = home.appending(path: ".claude/settings.json")
+    var root = try json(at: url)
+    var hooks = try #require(root["hooks"] as? [String: Any])
+    hooks["Interrupt"] = [
+        ["hooks": [["type": "command", "command": "'\(helper)' hook claude-code Interrupt", "timeout": 10]]],
+        ["hooks": [["type": "command", "command": "/usr/local/bin/other-tool", "timeout": 5]]],
+    ]
+    root["hooks"] = hooks
+    try JSONSerialization.data(withJSONObject: root).write(to: url)
+
+    try installer.migrateLegacyArtifacts()
+
+    let migrated = try #require(try json(at: url)["hooks"] as? [String: Any])
+    let interrupt = try #require(migrated["Interrupt"] as? [[String: Any]])
+    #expect(interrupt.count == 1)
+    #expect("\(interrupt)".contains("other-tool"))
+    #expect(migrated["StopFailure"] != nil)
 }
 
 @Test("Hermes removal only edits its plugins enabled list")
