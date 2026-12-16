@@ -47,8 +47,7 @@ public enum HookEventMapper {
             signal: resolved,
             at: at,
             owner: context.owner,
-            nested: context.nested,
-            transcriptPath: provider == .claudeCode || provider == .codex ? input.transcriptPath : nil
+            nested: context.nested
         )
     }
 
@@ -106,7 +105,6 @@ private struct HookInput: Decodable {
     let terminationReason: String?
     let error: String?
     let agentID: String?
-    let transcriptPath: String?
 
     var resolvedSessionID: String? { sessionID ?? camelCaseSessionID ?? conversationID }
     var isSubagent: Bool { agentID?.isEmpty == false }
@@ -126,7 +124,6 @@ private struct HookInput: Decodable {
         case terminationReason
         case error
         case agentID = "agent_id"
-        case transcriptPath = "transcript_path"
     }
 }
 

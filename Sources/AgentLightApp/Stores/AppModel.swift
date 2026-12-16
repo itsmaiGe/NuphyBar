@@ -288,6 +288,14 @@ final class AppModel {
         isRefreshing = true
         refreshTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                isRefreshing = false
+                if pendingRefresh.queued, !Task.isCancelled {
+                    let next = pendingRefresh
+                    pendingRefresh = (false, false, false)
+                    requestRefresh(reconcile: next.reconcile, forceDelivery: next.forceDelivery)
+                }
+            }
             do {
                 let now = now()
                 _ = reconcile ? try await engine.reconcile(now: now) : try await engine.ingest(now: now)
@@ -298,13 +306,8 @@ final class AppModel {
                 }
                 agentStateError = error.localizedDescription
             }
+            guard !Task.isCancelled else { return }
             await updatePresentation(forceDelivery: forceDelivery)
-            isRefreshing = false
-            if pendingRefresh.queued {
-                let next = pendingRefresh
-                pendingRefresh = (false, false, false)
-                requestRefresh(reconcile: next.reconcile, forceDelivery: next.forceDelivery)
-            }
         }
     }
 

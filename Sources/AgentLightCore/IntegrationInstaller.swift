@@ -23,7 +23,7 @@ public struct IntegrationInstaller: Sendable {
         "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd", "Interrupt",
     ]
     private static let claudeEvents = [
-        // Claude Code has no Interrupt hook; Esc is recovered from the transcript's interruption marker.
+        // Claude Code has no Interrupt hook; after Esc the next request in that session ends the old task.
         "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Notification", "Stop", "StopFailure", "SessionEnd",
     ]
 
@@ -111,10 +111,11 @@ public struct IntegrationInstaller: Sendable {
         if isOwnedOpenCodePlugin(at: legacyOpenCodePluginURL) {
             try writeOpenCodePlugin()
         }
-        if isInstalled(.codex), !jsonContainsAllEvents(Self.codexEvents, at: codexHooksURL, provider: .codex) {
+        // Reinstall when hooks are missing or stale (e.g. the Claude Interrupt hook v0.5.13 wrote).
+        if isInstalled(.codex), ownedEvents(at: codexHooksURL, provider: .codex) != Set(Self.codexEvents) {
             try install(.codex)
         }
-        if isInstalled(.claudeCode), !jsonContainsAllEvents(Self.claudeEvents, at: claudeSettingsURL, provider: .claudeCode) {
+        if isInstalled(.claudeCode), ownedEvents(at: claudeSettingsURL, provider: .claudeCode) != Set(Self.claudeEvents) {
             try install(.claudeCode)
         }
     }
@@ -252,6 +253,12 @@ public struct IntegrationInstaller: Sendable {
         var root = try readJSONObject(at: url)
         var hooks = root["hooks"] as? [String: Any] ?? [:]
 
+        // Drop our hooks from events we no longer install; leave other tools' hooks alone.
+        for event in Array(hooks.keys) where !events.contains(event) {
+            guard var groups = hooks[event] as? [[String: Any]] else { continue }
+            groups.removeAll { groupContains($0, pathFragment: "/Contents/Helpers/agent-light", provider: provider) }
+            hooks[event] = groups.isEmpty ? nil : groups
+        }
         for event in events {
             var groups = hooks[event] as? [[String: Any]] ?? []
             groups.removeAll { groupContains($0, pathFragment: "/Contents/Helpers/agent-light", provider: provider) }
@@ -299,12 +306,13 @@ public struct IntegrationInstaller: Sendable {
         }
     }
 
-    private func jsonContainsAllEvents(_ events: [String], at url: URL, provider: AgentProvider) -> Bool {
+    private func ownedEvents(at url: URL, provider: AgentProvider) -> Set<String> {
         guard let root = try? readJSONObject(at: url),
-              let hooks = root["hooks"] as? [String: Any] else { return false }
-        return events.allSatisfy { event in
-            (hooks[event] as? [[String: Any]])?.contains { groupContains($0, pathFragment: helperPath, provider: provider) } == true
-        }
+              let hooks = root["hooks"] as? [String: Any] else { return [] }
+        return Set(hooks.compactMap { event, value in
+            (value as? [[String: Any]])?.contains { groupContains($0, pathFragment: helperPath, provider: provider) } == true
+                ? event : nil
+        })
     }
 
     private func codexHookTrustKeys() -> [String] {

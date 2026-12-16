@@ -36,7 +36,6 @@ func processContext() throws {
                         context: AgentProcessContext(owner: owner, nested: true))
     #expect(event?.owner == owner)
     #expect(event?.nested == true)
-    #expect(event?.transcriptPath == "/t.jsonl")
     #expect(event?.taskID == nil)
 }
 

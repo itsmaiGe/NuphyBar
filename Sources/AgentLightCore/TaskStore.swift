@@ -125,6 +125,7 @@ public final class TaskStore {
         try FileManager.default.createDirectory(at: snapshotURL.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         try data.write(to: snapshotURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: snapshotURL.path)
     }
 }
 

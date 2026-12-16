@@ -44,6 +44,11 @@ struct AgentLightCLI {
     private static func record(_ event: TaskEvent, eventName: String?) throws {
         try TaskJournal().append(event)
         AgentStateChangeNotification.post()
+        // Tool progress is frequent; only task boundaries are worth a diagnostics write here.
+        switch event.signal {
+        case .activity, .implicitActivity: return
+        case .begin, .end, .sessionEnded: break
+        }
         var fields = [
             "provider": event.provider.rawValue,
             "session": RecoveryDiagnostics.anonymousID(event.sessionID),

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Hooks now append lifecycle events to a local journal; the menu-bar app is the single writer of task state. Only user requests start tasks, so automation and background suggestion turns no longer light the keyboard.
+- Light priority is now waiting > error > complete > working > idle: each finished task shows green for 15 seconds even while other tasks keep running.
+- Removed the Claude Code `Interrupt` hook, which Claude Code does not provide; upgrades remove it from existing settings. Codex `Interrupt` is unchanged.
+- No NuPhy writes while the Mac sleeps (including dark wakes); fixed repeated wake keypresses on Halo75 Bluetooth; AULA no longer sends the factory-effect report that stalled typing.
+- The task snapshot is written with `0600` permissions, transcript paths are no longer recorded, and hook diagnostics are limited to task start and end.
+
 ## 0.5.13 — 2026-12-14
 
 - Added experimental Halo75 V2 ANSI QMK support over USB Raw HID and Bluetooth, with a separate source overlay and model-specific recovery documentation.

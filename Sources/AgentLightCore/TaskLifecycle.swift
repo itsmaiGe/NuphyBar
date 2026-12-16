@@ -70,10 +70,9 @@ public struct TaskEvent: Equatable, Sendable, Codable {
     public var owner: AgentProcessOwner?
     /// The task runs inside another agent's task. It shows as work but does not flash.
     public var nested: Bool
-    public var transcriptPath: String?
 
     public init(provider: AgentProvider, sessionID: String, taskID: String? = nil, signal: TaskSignal,
-                at: Double, owner: AgentProcessOwner? = nil, nested: Bool = false, transcriptPath: String? = nil) {
+                at: Double, owner: AgentProcessOwner? = nil, nested: Bool = false) {
         self.provider = provider
         self.sessionID = sessionID
         self.taskID = taskID
@@ -81,7 +80,6 @@ public struct TaskEvent: Equatable, Sendable, Codable {
         self.at = at
         self.owner = owner
         self.nested = nested
-        self.transcriptPath = transcriptPath
     }
 
     public var key: AgentSessionKey { AgentSessionKey(provider: provider, sessionID: sessionID) }
@@ -94,7 +92,6 @@ public struct ActiveTask: Codable, Equatable, Sendable {
     public var activity: TaskActivity
     public var owner: AgentProcessOwner?
     public var nested: Bool
-    public var transcriptPath: String?
 }
 
 public struct SessionLedger: Codable, Equatable, Sendable {
@@ -176,8 +173,7 @@ public struct TaskBoard: Codable, Equatable, Sendable {
                 ended.append(close(&ledger, key: key, reason: .superseded, at: event.at, now: now))
             }
             ledger.active = ActiveTask(taskID: event.taskID, beganAt: event.at, lastEventAt: event.at,
-                activity: .working, owner: event.owner, nested: event.nested,
-                transcriptPath: event.transcriptPath)
+                activity: .working, owner: event.owner, nested: event.nested)
             endFlashesForNewWork(event)
             changed = true
 
@@ -185,8 +181,7 @@ public struct TaskBoard: Codable, Equatable, Sendable {
             if let id = event.taskID, ledger.endedTaskIDs.contains(id) { return (false, []) }
             if event.at < ledger.lastEndedAt { return (false, []) }
             ledger.active = ActiveTask(taskID: event.taskID, beganAt: event.at, lastEventAt: event.at,
-                activity: activity, owner: event.owner, nested: event.nested,
-                transcriptPath: event.transcriptPath)
+                activity: activity, owner: event.owner, nested: event.nested)
             endFlashesForNewWork(event)
             changed = true
 
@@ -196,7 +191,6 @@ public struct TaskBoard: Codable, Equatable, Sendable {
             active.activity = activity
             active.lastEventAt = max(active.lastEventAt, event.at)
             if active.owner == nil { active.owner = event.owner }
-            if active.transcriptPath == nil { active.transcriptPath = event.transcriptPath }
             ledger.active = active
             changed = changedActivity
 

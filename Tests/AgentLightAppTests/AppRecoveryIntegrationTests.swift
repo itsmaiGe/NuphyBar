@@ -57,9 +57,9 @@ private struct Harness {
     }
 
     func append(_ provider: AgentProvider, _ session: String, turn: String? = nil, _ signal: TaskSignal,
-                at: Double, owner: AgentProcessOwner? = nil, transcript: String? = nil) throws {
+                at: Double, owner: AgentProcessOwner? = nil) throws {
         try journal.append(TaskEvent(provider: provider, sessionID: session, taskID: turn, signal: signal, at: at,
-                                     owner: owner, transcriptPath: transcript))
+                                     owner: owner))
     }
 
     func connect(_ productName: String = "NuPhy Halo75 V2-1") {
@@ -149,7 +149,7 @@ func parallelCompletionFlashes() async throws {
 func claudeStopIsAuthoritative() async throws {
     let h = Harness()
     defer { h.cleanUp() }
-    try h.append(.claudeCode, "c", .begin, at: 99, transcript: "/nonexistent.jsonl")
+    try h.append(.claudeCode, "c", .begin, at: 99)
     h.connect()
     await h.waitForCommands(1)
     try h.append(.claudeCode, "c", .end(.completed), at: 100)

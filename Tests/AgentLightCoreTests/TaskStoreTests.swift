@@ -7,10 +7,8 @@ private func folder() -> URL {
 }
 
 private func event(_ session: String, turn: String? = nil, _ signal: TaskSignal, at: Double,
-                   provider: AgentProvider = .codex, owner: AgentProcessOwner? = nil,
-                   transcript: String? = nil) -> TaskEvent {
-    TaskEvent(provider: provider, sessionID: session, taskID: turn, signal: signal, at: at, owner: owner,
-              transcriptPath: transcript)
+                   provider: AgentProvider = .codex, owner: AgentProcessOwner? = nil) -> TaskEvent {
+    TaskEvent(provider: provider, sessionID: session, taskID: turn, signal: signal, at: at, owner: owner)
 }
 
 @Test("the journal returns only complete new lines and survives truncation")
@@ -82,6 +80,7 @@ func storeRestartAndCompaction() throws {
     try store.ingest(now: 10_000)
     #expect(try FileManager.default.attributesOfItem(atPath: journal.url.path)[.size] as? Int == 0)
     #expect(store.board.activeTasks.keys.map(\.sessionID) == ["long"])
+    #expect(try FileManager.default.attributesOfItem(atPath: snapshot.path)[.posixPermissions] as? Int == 0o600)
 
     store = TaskStore(journal: journal, snapshotURL: snapshot, ownerStatus: { _ in .alive })
     #expect(store.board.activeTasks.keys.map(\.sessionID) == ["long"])
