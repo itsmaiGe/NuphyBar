@@ -17,7 +17,7 @@ NuphyBar is a native macOS menu-bar app that aggregates local AI agent lifecycle
 It runs locally only: it does not read keystrokes, store prompts or responses, upload data, or include analytics.
 
 > [!NOTE]
-> The [latest release (`v0.5.13`)](https://github.com/itsmaiGe/NuphyBar/releases/latest) includes the macOS app (Air60, plus experimental Halo75 and AULA support) and the Air60 `stable-v7` firmware. Halo75 firmware is built separately from [`firmware/halo75-v2-ansi`](firmware/halo75-v2-ansi/README.md).
+> The [latest release (`v0.5.14`)](https://github.com/itsmaiGe/NuphyBar/releases/latest) includes the macOS app (Air60, plus experimental Halo75 and AULA support) and the Air60 `stable-v7` firmware. Halo75 firmware is built separately from [`firmware/halo75-v2-ansi`](firmware/halo75-v2-ansi/README.md).
 
 ## Supported keyboards
 

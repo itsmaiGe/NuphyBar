@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.14 — 2026-12-16
 
 - Hooks now append lifecycle events to a local journal; the menu-bar app is the single writer of task state. Only user requests start tasks, so automation and background suggestion turns no longer light the keyboard.
 - Light priority is now waiting > error > complete > working > idle: each finished task shows green for 15 seconds even while other tasks keep running.

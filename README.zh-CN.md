@@ -17,7 +17,7 @@ NuphyBar 是一个原生的 macOS 菜单栏应用，用于汇总本机 AI Agent 
 仅在本机运行：不读取按键，不保存提示词或回复，不上传数据，也不含任何统计埋点。
 
 > [!NOTE]
-> [最新发布版（`v0.5.13`）](https://github.com/itsmaiGe/NuphyBar/releases/latest)包含 macOS 应用安装包（支持 Air60 以及实验性 Halo75、AULA）和 Air60 `stable-v7` 固件。Halo75 固件需按 [`firmware/halo75-v2-ansi`](firmware/halo75-v2-ansi/README.md) 单独构建。
+> [最新发布版（`v0.5.14`）](https://github.com/itsmaiGe/NuphyBar/releases/latest)包含 macOS 应用安装包（支持 Air60 以及实验性 Halo75、AULA）和 Air60 `stable-v7` 固件。Halo75 固件需按 [`firmware/halo75-v2-ansi`](firmware/halo75-v2-ansi/README.md) 单独构建。
 
 ## 支持的键盘
 
