@@ -54,6 +54,16 @@ final class AULADeliveryController {
         if let pause { notice = pause.message; return }
         guard clock() >= retryAt else { return }
         guard let connection, !inFlight else { return }
+        if target == .idle {
+            // The keyboard returns to its stock effect by itself once real-time refreshes stop.
+            // The factory-effect report (0x03) is never sent: it blocks typing for seconds.
+            if accepted != .idle {
+                accepted = .idle
+                diagnostics.recordAsync("aula.idle", fields: ["connection": connection.selectionID.uuidString])
+            }
+            notice = nil
+            return
+        }
         guard accepted != target || (refresh && target != .idle) else { notice = nil; return }
         let attemptGeneration = generation
         inFlight = true

@@ -76,7 +76,7 @@ Installers preserve unrelated settings and refuse to overwrite unmarked files wi
 
 ## How it works and known limits
 
-Agent hooks write lifecycle events to a local state file, the menu-bar app combines active sessions, and the selected keyboard receives state commands only (no animation frames are streamed; NuPhy animations run in firmware and AULA shows stock solid colors). On app quit, NuphyBar sends a best-effort idle state to restore stock lighting.
+Agent hooks write lifecycle events to a local state file, the menu-bar app combines active sessions, and the selected keyboard receives state commands only (no animation frames are streamed; NuPhy animations run in firmware and AULA shows stock solid colors). On app quit, NuphyBar sends a best-effort idle state to NuPhy keyboards to restore stock lighting; AULA keyboards return to their stock effect on their own once NuphyBar stops sending colors.
 
 Active tasks have no fixed timeout so long jobs stay lit. When an owning agent process exits, NuphyBar clears its stale active state automatically; if the process remains running without emitting a closing or interrupt event, the light can stay active until that session ends or the agent restarts.
 
