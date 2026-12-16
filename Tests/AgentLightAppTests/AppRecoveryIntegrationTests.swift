@@ -1,5 +1,6 @@
 import AgentLightCore
 import AgentLightHID
+import AppKit
 import Darwin
 import Foundation
 import Testing
@@ -44,7 +45,7 @@ private struct Harness {
     let journal: TaskJournal
     let app: AppModel
 
-    init() {
+    init(lifecycleCenter: NotificationCenter? = nil) {
         journal = TaskJournal(url: folder.appending(path: "events.ndjson"))
         let owners = owners
         let engine = TaskEngine(journal: journal, snapshotURL: folder.appending(path: "tasks.json"),
@@ -52,7 +53,7 @@ private struct Harness {
         let clock = clock, uptime = uptime
         app = AppModel(keyboard: keyboard, engine: engine, checkAccess: { .granted },
                        now: { clock.read() }, uptime: { uptime.read() }, diagnostics: RecoveryDiagnostics(),
-                       startMonitoring: false)
+                       startMonitoring: false, lifecycleCenter: lifecycleCenter)
     }
 
     func append(_ provider: AgentProvider, _ session: String, turn: String? = nil, _ signal: TaskSignal,
@@ -115,8 +116,14 @@ func appRestoresLatestState(productName: String) async throws {
     h.app.handleKeyboardConnection(.disconnected)
     try h.append(.codex, "test", turn: "t", .end(.completed), at: 50)
     h.connect(productName)
-    await h.waitForCommands(2)
-    #expect(await h.keyboard.commands == [.working, .idle])
+    if productName == "AULA-F99Pro 5.0" {
+        // AULA returns to its stock effect by itself; nothing is sent for idle.
+        await h.settle()
+        #expect(await h.keyboard.commands == [.working])
+    } else {
+        await h.waitForCommands(2)
+        #expect(await h.keyboard.commands == [.working, .idle])
+    }
 }
 
 @MainActor
@@ -192,4 +199,34 @@ func terminationSendsIdle() async {
     h.connect()
     h.app.prepareForTermination()
     #expect(await h.keyboard.sentIdleOnTermination)
+}
+
+@MainActor
+@Test("no NuPhy write happens while the Mac sleeps; the latest state is sent after wake")
+func noWritesWhileSleeping() async throws {
+    let center = NotificationCenter()
+    let h = Harness(lifecycleCenter: center)
+    defer { h.cleanUp() }
+    h.connect()
+    await h.waitForCommands(1)
+    center.post(name: NSWorkspace.willSleepNotification, object: nil)
+    // A dark-wake request reports work while the system is asleep.
+    try h.append(.codex, "s", turn: "t", .begin, at: 100)
+    h.app.applyAgentStateIfChanged()
+    await h.settle()
+    #expect(await h.keyboard.commands == [.idle])
+    center.post(name: NSWorkspace.didWakeNotification, object: nil)
+    h.connect()
+    await h.waitForCommands(2)
+    #expect(await h.keyboard.commands == [.idle, .working])
+}
+
+@MainActor
+@Test("quitting never sends the AULA factory-effect report")
+func terminationSkipsAULAIdle() async {
+    let h = Harness()
+    defer { h.cleanUp() }
+    h.connect("AULA-F99Pro 5.0")
+    h.app.prepareForTermination()
+    #expect(await h.keyboard.sentIdleOnTermination == false)
 }

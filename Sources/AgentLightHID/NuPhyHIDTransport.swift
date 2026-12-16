@@ -132,6 +132,12 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
     private var pendingRestartDelay: TimeInterval?
     private var cancellationWatchdog: DispatchWorkItem?
     private var isStopped = false
+    /// Devices of the current session whose IOKit object is known to be gone. IOKit may still
+    /// list a removed device during its removal callback; it must not be selected again.
+    private var goneDevices: Set<UInt64> = []
+    /// A newly selected keyboard is announced as ready only after it stays connected this long,
+    /// so the app never writes while the key that woke the keyboard is still being delivered.
+    static let connectionSettleDelay: TimeInterval = 2
 
     public convenience init() {
         self.init(checkAccess: { Self.accessState }, diagnostics: .shared, makeManager: { queue, callbacks in
@@ -352,7 +358,12 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
                         "error": error.description,
                         "connection": selectedDevice.identity.selectionID.uuidString,
                     ])
-                    if selectedDevice.profile != .aulaF99ProBluetooth || error != .reportFailed(kIOReturnNotPermitted) {
+                    if Self.isDeviceGone(error) {
+                        // The selected IOKit object no longer exists (for example a Bluetooth keyboard
+                        // that woke and re-enumerated). Drop it and wait for the live device instead of
+                        // closing and reopening every keyboard at the moment the user is typing.
+                        handleGoneDevice(selectedDevice.device.identifier)
+                    } else if selectedDevice.profile != .aulaF99ProBluetooth || error != .reportFailed(kIOReturnNotPermitted) {
                         recoverFromReportFailure(error, productName: selectedDevice.trimmedName, profile: selectedDevice.profile)
                     }
                     throw error
@@ -385,6 +396,7 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
 
         self.manager = manager
         activeSessionID = sessionID
+        goneDevices = []
         manager.activate()
         selectConnectedDevice(from: manager, sessionID: sessionID)
     }
@@ -450,7 +462,7 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
             self.selectedDevice = nil
         }
         var best: (device: any HIDDeviceHandle, properties: HIDDeviceProperties, profile: NuPhyHIDDeviceProfile)?
-        for device in devices {
+        for device in devices where !goneDevices.contains(device.identifier) {
             let props = device.properties
             guard let matched = Self.profile(for: props) else { continue }
             if best == nil || matched.rawValue < best!.profile.rawValue {
@@ -474,6 +486,7 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
 
     private func handleMatchedDevice(_ device: any HIDDeviceHandle, sessionID: UUID) {
         guard activeSessionID == sessionID else { return }
+        goneDevices.remove(device.identifier)
         let props = device.properties
         guard let matchedProfile = Self.profile(for: props) else { return }
         applyMatchedDevice(
@@ -508,13 +521,25 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
         lastBLEMask = nil
         recoveryDevice = nil
         if !wasRecovering { reconnectBackoff.reset() }
-        publish(.connected(productName: selection.trimmedName, profile: matchedProfile, delivery: .ready(identity)))
+        publish(.connected(productName: selection.trimmedName, profile: matchedProfile, delivery: .rebuilding))
+        diagnostics.recordAsync("hid.connection.settling", fields: [
+            "connection": identity.selectionID.uuidString, "profile": String(describing: matchedProfile),
+        ])
+        let settled = DispatchWorkItem { [weak self] in
+            guard let self, self.selectedDevice?.identity == identity else { return }
+            self.publish(.connected(productName: selection.trimmedName, profile: matchedProfile, delivery: .ready(identity)))
+        }
+        schedule(queue, Self.connectionSettleDelay, settled)
     }
 
     private func handleRemovedDevice(_ device: any HIDDeviceHandle, sessionID: UUID) {
         guard activeSessionID == sessionID,
               let selectedDevice,
-              selectedDevice.device.identifier == device.identifier else { return }
+              selectedDevice.device.identifier == device.identifier else {
+            if activeSessionID == sessionID { goneDevices.insert(device.identifier) }
+            return
+        }
+        goneDevices.insert(device.identifier)
         self.selectedDevice = nil
         recoveryDevice = nil
         reconnectBackoff.reset()
@@ -523,6 +548,22 @@ public final class NuPhyHIDTransport: @unchecked Sendable {
             return
         }
         publish(.disconnected)
+    }
+
+    static func isDeviceGone(_ error: NuPhyHIDError) -> Bool {
+        // 0x10000003 is MACH_SEND_INVALID_DEST: the device's port was destroyed.
+        error == .reportFailed(0x10000003) || error == .reportFailed(kIOReturnNoDevice)
+    }
+
+    private func handleGoneDevice(_ identifier: UInt64) {
+        goneDevices.insert(identifier)
+        selectedDevice = nil
+        diagnostics.recordAsync("hid.device.gone", fields: ["device": String(identifier, radix: 16)])
+        if let manager, let activeSessionID {
+            selectConnectedDevice(from: manager, sessionID: activeSessionID)
+        } else {
+            publish(.disconnected)
+        }
     }
 
     private func recoverFromReportFailure(_ error: NuPhyHIDError, productName: String, profile: NuPhyHIDDeviceProfile) {

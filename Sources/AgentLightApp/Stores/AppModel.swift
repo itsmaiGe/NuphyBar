@@ -57,7 +57,8 @@ final class AppModel {
         now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
         uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         diagnostics: RecoveryDiagnostics = .shared,
-        startMonitoring: Bool = true
+        startMonitoring: Bool = true,
+        lifecycleCenter: NotificationCenter? = nil
     ) {
         self.keyboard = keyboard
         self.engine = engine ?? TaskEngine(diagnostics: diagnostics)
@@ -77,14 +78,18 @@ final class AppModel {
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development",
             "source": Bundle.main.object(forInfoDictionaryKey: "NuphyBarSourceRevision") as? String ?? "development",
         ])
-        if startMonitoring {
+        if startMonitoring || lifecycleCenter != nil {
             lifecycleMonitor = SystemLifecycleMonitor(
+                center: lifecycleCenter ?? NSWorkspace.shared.notificationCenter,
+                screenSleeping: lifecycleCenter == nil ? CGDisplayIsAsleep(CGMainDisplayID()) != 0 : false,
                 resumeHandler: { [weak self] in self?.rebuildHIDSessionAfterWake() },
                 powerChanged: { [weak self] in
                     guard let self, self.isAULA else { return }
                     self.evaluateDelivery()
                 }
             )
+        }
+        if startMonitoring {
             startKeyboardConnectionObserver()
             refreshConnection()
             refreshIntegrations()
@@ -155,7 +160,8 @@ final class AppModel {
 
     func prepareForTermination() {
         guard hidAccessState == .granted, isConnected, isDeliveryReady else { return }
-        if isAULA, lifecycleMonitor?.pauseReason() != nil { return }
+        // AULA returns to its stock effect by itself; its factory-effect report blocks typing.
+        if isAULA { return }
         keyboard.sendIdleBestEffort()
     }
 
@@ -316,13 +322,15 @@ final class AppModel {
 
     private func evaluateDelivery(force: Bool = false) {
         scheduleAgentExpiration(presentation.nextChange, now: now())
-        let command = presentation.command
+        let command = Self.visibleCommand(presentation.command, profile: keyboardProfile)
 
         if isAULA {
             guard hidAccessState == .granted else { return }
             aulaDelivery?.update(command, refresh: force)
             return
         }
+        // No NuPhy writes while the Mac sleeps (including dark wakes); wake rebuilds the session and resends.
+        if lifecycleMonitor?.isSystemSleeping == true { return }
         deliveryState.update(command: command, revision: stateRevision)
         // USB firmware expires active states after 15 minutes; renew every five minutes.
         guard hidAccessState == .granted, isConnected, isDeliveryReady,
@@ -349,6 +357,19 @@ final class AppModel {
                 hidLogger.error("Keyboard state send failed: \(String(describing: error), privacy: .public)")
             }
             evaluateDelivery()
+        }
+    }
+
+    /// Collapses commands that look identical on the connected keyboard, so a tool call
+    /// inside a red task does not cause another Bluetooth write. Report encoding is unchanged.
+    static func visibleCommand(_ command: AgentLightCommand, profile: NuPhyHIDDeviceProfile?) -> AgentLightCommand {
+        switch (profile, command) {
+        case (.halo75V2Bluetooth, .toolRunning), (.halo75V2Bluetooth, .outputting),
+             (.air60V2Bluetooth, .toolRunning), (.air60V2Bluetooth, .outputting),
+             (.aulaF99ProBluetooth, .toolRunning):
+            return .working
+        default:
+            return command
         }
     }
 

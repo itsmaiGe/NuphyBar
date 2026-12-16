@@ -64,6 +64,10 @@ final class SystemLifecycleMonitor {
         self.init(center: center, screenSleeping: screenSleeping, resumeHandler: nil, powerChanged: changed)
     }
 
+    /// Between willSleep and didWake, including dark wakes. No keyboard writes happen then,
+    /// so a write can never be the reason the Mac leaves sleep.
+    var isSystemSleeping: Bool { sleeping }
+
     func pauseReason(secureInput: Bool = IsSecureEventInputEnabled()) -> AULAPauseReason? {
         if sleeping || screenSleeping { return .sleeping }
         return secureInput ? .secureInput : nil
